@@ -5,7 +5,6 @@ add_library(App STATIC
     app_housekeeping.c
     app_protect.c
     app_ptt.c
-    app_prof.c
     app_radio.c
     app_mic_pre.c
     app_radio_state.c
@@ -20,13 +19,19 @@ add_library(App STATIC
     app_hostcmd.c
     app_hostlink.c
     app_hostlink_ext.c
-    app_console.c
-    app_cal_bias.c
-    app_cal_alc.c
-    app_cal_comp.c
     app_scheduler.c
     app_fpga.c
 )
+
+if(APP_CONSOLE_ENABLE)
+    target_sources(App PRIVATE
+        app_console.c
+        app_prof.c
+        app_cal_bias.c
+        app_cal_alc.c
+        app_cal_comp.c
+    )
+endif()
 
 target_include_directories(App PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}

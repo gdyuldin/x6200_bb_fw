@@ -30,6 +30,12 @@ cmake --build build/Debug
 Use `--preset Release` for the release build. Debug enables the verbose log
 levels; Release keeps only informational and above.
 
+The debug-UART console (calibration modes and the CPU usage mode) and the
+profiling counters are compiled into Debug builds only, through
+`APP_CONSOLE_ENABLE` and `BSP_PROF_ENABLE`. In Release their sources are left out
+of the image and reception on the debug port is not started, so stray bytes on
+that line cannot enter a service mode.
+
 ## Where to extend
 
 | Task | Start here |

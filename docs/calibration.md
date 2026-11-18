@@ -5,6 +5,10 @@ modes. They are used to trim the PA bias, the transmit level and the audio
 compressor, typically while watching an external instrument (for example an
 ammeter for the bias currents).
 
+The console is part of the Debug build only. Release firmware does not start
+reception on the debug serial port, so stray bytes cannot switch the device into
+a calibration mode. Every mode entry and exit is reported in the log.
+
 ## Reaching the console
 
 The console runs on the debug serial port. In normal operation that port belongs
@@ -33,6 +37,7 @@ silences its periodic output.
 | `o` | Enter the PA bias mode |
 | `a` | Enter the ALC (transmit level) mode |
 | `c` | Enter the audio compressor mode |
+| `u` | Enter the CPU usage mode |
 
 ## PA bias mode (`o`)
 
@@ -80,6 +85,11 @@ true power on the higher bands.
 
 While transmitting, the mode prints the input and output RMS levels, the applied
 gain and the threshold once per second.
+
+## CPU usage mode (`u`)
+
+Prints the overall CPU and idle load, interrupt load and per-slot usage once per
+second. `p` prints the current window, `r` resets it and `q` leaves the mode.
 
 ## Safety notes
 

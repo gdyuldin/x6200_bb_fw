@@ -114,12 +114,18 @@ void App_Console_SetMode(const AppConsoleMode *mode) {
     if (mode == s_active) {
         return;
     }
-    if (s_active != 0 && s_active->exit != 0) {
-        s_active->exit();
+    if (s_active != 0) {
+        LOG_INFO("mode '%c' (%s) left", s_active->key, s_active->name);
+        if (s_active->exit != 0) {
+            s_active->exit();
+        }
     }
     s_active = mode;
-    if (s_active != 0 && s_active->enter != 0) {
-        s_active->enter();
+    if (s_active != 0) {
+        LOG_INFO("mode '%c' (%s) entered", s_active->key, s_active->name);
+        if (s_active->enter != 0) {
+            s_active->enter();
+        }
     }
 }
 

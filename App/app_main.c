@@ -1,9 +1,7 @@
 #include "app_main.h"
 
 #include "app_alc.h"
-#include "app_cal.h"
 #include "app_event.h"
-#include "app_console.h"
 #include "app_fpga.h"
 #include "app_hostcmd.h"
 #include "app_hostlink.h"
@@ -13,7 +11,6 @@
 #include "app_pa_temp_comp.h"
 #include "app_periph.h"
 #include "app_power.h"
-#include "app_prof.h"
 #include "app_protect.h"
 #include "app_ptt.h"
 #include "app_atu.h"
@@ -32,6 +29,12 @@
 #include "drv_hm_key.h"
 #include "drv_pa_bias.h"
 #include "main.h"
+
+#if APP_CONSOLE_ENABLE
+#include "app_cal.h"
+#include "app_console.h"
+#include "app_prof.h"
+#endif
 
 #define LOG_TAG "app.main"
 
@@ -87,6 +90,7 @@ static void app_init(void) {
     }
     App_Telemetry_Init();
     App_HostCmd_Init();
+#if APP_CONSOLE_ENABLE
     rc = App_CalBias_Init();
     if (rc == 0) {
         rc = App_CalAlc_Init();
@@ -96,6 +100,7 @@ static void app_init(void) {
     }
     App_Prof_Init();
     App_Console_Init();
+#endif
     App_Housekeeping_Init();
 
     // Check PG13 for unlock FPGA

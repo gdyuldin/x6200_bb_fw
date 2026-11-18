@@ -36,12 +36,19 @@ add_executable(${CMAKE_PROJECT_NAME})
 
 # Log level compiled into the firmware (see Platform/bsp_log.h).
 # 4 = BSP_LOG_TRACE (Debug), 2 = BSP_LOG_INFO (Release).
+# The debug-UART console (calibration modes, profiler) is a development
+# feature: compiled in for Debug only, so stray bytes on DEBUG cannot switch
+# the device into a calibration mode in Release.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     add_compile_definitions(BSP_LOG_MAX_LEVEL=4)
     add_compile_definitions(BSP_PROF_ENABLE=1)
+    add_compile_definitions(APP_CONSOLE_ENABLE=1)
+    set(APP_CONSOLE_ENABLE ON)
 else()
     add_compile_definitions(BSP_LOG_MAX_LEVEL=2)
     add_compile_definitions(BSP_PROF_ENABLE=0)
+    add_compile_definitions(APP_CONSOLE_ENABLE=0)
+    set(APP_CONSOLE_ENABLE OFF)
 endif()
 
 # Add STM32CubeMX generated sources

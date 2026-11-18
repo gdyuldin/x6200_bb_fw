@@ -49,7 +49,7 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
 - **Control**: I2C command interface from the GUI application and a UART
   telemetry/waterfall link back to it.
 - **Service**: a serial console with calibration modes for PA bias, TX level and
-  the audio compressor.
+  the audio compressor (Debug builds only).
 
 ## Not implemented yet
 
