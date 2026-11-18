@@ -14,7 +14,8 @@
 
 #define APP_FPGA_TICK_TOLERANCE_PCT 5u
 
-static bool s_otr_seen;
+static bool     s_otr_seen;
+static uint32_t s_stream_gen;
 
 /*
  * Validate the FPGA tick arrival rate (~48 kHz) and keep the NCO frame alive.
@@ -27,6 +28,7 @@ static void fpga_validation_1s(void) {
     uint32_t aic     = App_Radio_GetAicSamples();
     uint32_t m       = Drv_Fpga_GetSamplesPerTick();
     uint32_t tol     = BOARD_AUDIO_SAMPLE_RATE_HZ * APP_FPGA_TICK_TOLERANCE_PCT / 100u;
+    uint32_t gen     = Drv_Fpga_GetStreamGeneration();
 
     if (ticks + tol < BOARD_AUDIO_SAMPLE_RATE_HZ || ticks > BOARD_AUDIO_SAMPLE_RATE_HZ + tol) {
         LOG_WARN("fpga tick rate %u/s, expected %u", (unsigned)ticks,
@@ -34,14 +36,17 @@ static void fpga_validation_1s(void) {
     }
 
     /* AIC frames and FPGA ticks share the audio clock, so samples/M is the
-     * tick-equivalent of the RX stream. Only meaningful while it streams. */
-    if (m != 0u && samples >= m) {
+     * tick-equivalent of the stream. Only meaningful while it streams and the
+     * branch and M stayed the same over the whole window: a switch makes the
+     * sample-to-tick relation incomparable within one window. */
+    if (gen == s_stream_gen && m != 0u && samples >= m) {
         uint32_t expected = samples / m;
         if (aic + tol < expected || aic > expected + tol) {
             LOG_WARN("aic/fpga clock desync: aic %u, fpga %u", (unsigned)aic,
                      (unsigned)expected);
         }
     }
+    s_stream_gen = gen;
 
     /* Warn on the rising edge only, so sustained clipping is not spammed. */
     DrvFpgaStatus st;

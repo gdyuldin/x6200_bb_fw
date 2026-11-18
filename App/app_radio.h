@@ -68,8 +68,8 @@ void App_Radio_SetTuneCarrier(bool on);
 
 /*
  * AIC frames accumulated since the last call (read-and-clear, like
- * Drv_Fpga_SampleCount). app_housekeeping compares them against the FPGA
- * tick-equivalent (samples / M) and warns when the two clock domains drift
- * apart.
+ * Drv_Fpga_SampleCount). A rate consumer compares them against the FPGA
+ * tick-equivalent (samples / M) only while the branch and M are unchanged over
+ * the window; one that straddled a switch is not comparable.
  */
 uint32_t App_Radio_GetAicSamples(void);

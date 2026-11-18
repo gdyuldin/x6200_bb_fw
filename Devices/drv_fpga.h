@@ -58,7 +58,11 @@
  *  Drv_Fpga_TxWrite()          — publish Q1.31 TX I/Q into the staging ring;
  *                               returns the number of samples accepted.
  *  Drv_Fpga_TickCount()        — PE10 ticks since the last read (read-and-clear).
- *  Drv_Fpga_SampleCount()      — RX samples since the last read (read-and-clear).
+ *  Drv_Fpga_SampleCount()      — samples since the last read (read-and-clear):
+ *                               M per tick in RX, one per tick in TX.
+ *  Drv_Fpga_GetStreamGeneration()
+ *                              — bumped on every active branch or M change, so a
+ *                               rate validator can discard a straddling window.
  */
 
 /* Bus opcodes. */
@@ -195,6 +199,11 @@ uint32_t Drv_Fpga_GetPos(void);
  * changes and the new control frame has been sent). Consumers compare their
  * saved value and resync to Drv_Fpga_GetPos() on a change. */
 uint32_t Drv_Fpga_GetRawGeneration(void);
+
+/* Monotonic counter bumped whenever the active branch (TX/RX) or the samples
+ * per tick changes. A reader that measured over an interval can compare this
+ * value and discard samples taken across a switch. */
+uint32_t Drv_Fpga_GetStreamGeneration(void);
 
 /*
  * TX staging producer. Copies up to count Q1.31 I/Q samples into the

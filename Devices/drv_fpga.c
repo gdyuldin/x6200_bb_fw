@@ -200,9 +200,13 @@ static struct {
      * driver keeps reading the old rate. While TX is active the request stays
      * pending and is applied on the return to RX. */
     uint8_t  fftdec_requested;
+    /* Bumped whenever the active branch or M changes, so a rate validator can
+     * discard a window that straddled the switch. */
+    volatile uint32_t stream_generation;
 } s_state;
 
-/* Read-and-clear tick and RX-sample counters. */
+/* Read-and-clear tick and sample counters. A sample is one PE10 tick's worth
+ * of audio: M in RX, one in TX. */
 static struct {
     volatile uint32_t ticks;
     volatile uint32_t samples;
@@ -711,8 +715,13 @@ static void fpga_service_tx_warmup(void) {
  * control frame carries the new value. FFT timing and buffering belong to the
  * application. */
 static void fpga_sample_rate_config(uint8_t fftdec) {
-    s_state.fftdec    = fftdec;
-    s_state.m_samples = DRV_FPGA_SAMPLES_PER_TICK_BASE >> fftdec;
+    uint32_t m = DRV_FPGA_SAMPLES_PER_TICK_BASE >> fftdec;
+
+    if (m != s_state.m_samples) {
+        s_state.m_samples = m;
+        s_state.stream_generation++;
+    }
+    s_state.fftdec = fftdec;
 }
 
 static void fpga_service_deferred(void) {
@@ -734,7 +743,10 @@ static void fpga_service_deferred(void) {
          * on the next PE10 tick. Runs under the IRQ mask held by
          * Drv_Fpga_Service, so the consumer never sees a mismatched branch or
          * M/generation pair. */
-        s_state.tx_active = requested_tx;
+        if (s_state.tx_active != requested_tx) {
+            s_state.tx_active = requested_tx;
+            s_state.stream_generation++;
+        }
 
         if (!requested_tx) {
             /* Back in RX: commit the RX fftdec accumulated while transmitting.
@@ -1133,6 +1145,10 @@ uint32_t Drv_Fpga_GetRawGeneration(void) {
     return s_raw.generation;
 }
 
+uint32_t Drv_Fpga_GetStreamGeneration(void) {
+    return s_state.stream_generation;
+}
+
 void Drv_Fpga_Service(void) {
     uint32_t primask = Bsp_Irq_Save();
     if (s_stat.tx_warmup < DRV_FPGA_TX_WARMUP) {
@@ -1142,6 +1158,9 @@ void Drv_Fpga_Service(void) {
         fpga_service_tx_warmup();
     } else if (s_state.tx_active) {
         fpga_service_tx();
+        /* TX emits one sample per tick, counted so the sample rate counter
+         * covers the streaming TX branch too. */
+        s_count.samples++;
     }
 
     if (!s_state.tx_active && s_state.mode != DRV_FPGA_MODE_IDLE) {
