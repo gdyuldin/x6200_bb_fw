@@ -50,6 +50,34 @@ Address `0x0000` is direction-dependent: a write is the command block, a read is
 the identity block. The meaning of each command word is defined by the handlers
 and index enum at the top of `App/app_hostlink.c`.
 
+### Equalizer command words
+
+The host GUI sends the three five-band equalizers in fixed base-block words:
+
+| Index | Address | Profile |
+|---|---|---|
+| 35 | `0x008C` | receive audio |
+| 36 | `0x0090` | WFM audio |
+| 37 | `0x0094` | microphone (transmit) |
+
+Each word packs one signed gain field per band plus an enable bit:
+
+| Bits | Field |
+|---|---|
+| `0..4` | band 1 gain |
+| `5..9` | band 2 gain |
+| `10..14` | band 3 gain |
+| `15..19` | band 4 gain |
+| `20..24` | band 5 gain |
+| `25` | enable |
+| `26..31` | reserved |
+
+A gain field is a 5-bit two's complement value in whole dB: bit 4 is the sign,
+not an offset. The band centres and Q are fixed in firmware; the host only
+supplies the gains. An all-ones word (`0xFFFFFFFF`) is the never-written
+sentinel of the command block, so it disables that profile instead of being
+decoded as enabled with a negative gain.
+
 ### Host commands (`0xFFFE`)
 
 | Code | Action |

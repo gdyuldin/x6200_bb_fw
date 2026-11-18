@@ -15,6 +15,7 @@ target_sources(App PRIVATE
     sdr_squelch.c
     sdr_nr.c
     sdr_audio_resample.c
+    sdr_audio_eq.c
     sdr_tx.c
     sdr_rx.c
     sdr_compressor.c

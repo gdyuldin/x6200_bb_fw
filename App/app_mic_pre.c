@@ -1,6 +1,5 @@
 #include "app_mic_pre.h"
 
-#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -8,6 +7,7 @@
 
 #include "board_config.h"
 #include "bsp_irq.h"
+#include "sdr_biquad.h"
 
 #define APP_MIC_PRE_CUT_COUNT       8u
 #define APP_MIC_PRE_CUT_Q           100.0f
@@ -27,23 +27,14 @@ static volatile bool s_enabled;
 
 static void cut_setup(void)
 {
-    /* Peaking RBJ with negative gain: A = 10^(-dB/40) puts the center gain
-     * at exactly -dB when normalized by a0. */
-    float a = powf(10.0f, -APP_MIC_PRE_CUT_DEPTH_DB / 40.0f);
-
     for (uint32_t i = 0; i < APP_MIC_PRE_CUT_COUNT; i++) {
-        float w0 = 2.0f * (float)M_PI * s_cut_centers_hz[i] /
-                   (float)BOARD_AUDIO_SAMPLE_RATE_HZ;
-        float cw = cosf(w0);
-        float alpha = sinf(w0) / (2.0f * APP_MIC_PRE_CUT_Q);
-        float a0 = 1.0f + alpha / a;
-        float *c = &s_cut_coeffs[i * 5];
+        SdrBiquadPeak shape;
 
-        c[0] = (1.0f + alpha * a) / a0;
-        c[1] = -2.0f * cw / a0;
-        c[2] = (1.0f - alpha * a) / a0;
-        c[3] = 2.0f * cw / a0;
-        c[4] = -(1.0f - alpha / a) / a0;
+        Sdr_BiquadPeak_Shape(&shape, s_cut_centers_hz[i],
+                             (float)BOARD_AUDIO_SAMPLE_RATE_HZ,
+                             APP_MIC_PRE_CUT_Q);
+        Sdr_BiquadPeak_Coeffs(&shape, -APP_MIC_PRE_CUT_DEPTH_DB,
+                              &s_cut_coeffs[i * 5]);
     }
 
     arm_biquad_cascade_df1_init_f32(&s_cut_inst, APP_MIC_PRE_CUT_COUNT,

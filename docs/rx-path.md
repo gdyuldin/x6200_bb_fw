@@ -14,9 +14,12 @@ flowchart LR
     NB --> DEC["Channel decimation<br/>and resampling"]
     DEC --> DEMOD["Demodulator<br/>per selected mode"]
     DEMOD --> CHAIN["Common audio chain<br/>24 kHz"]
-    CHAIN --> EXTRA["Notch / noise reduction / AGC"]
+    CHAIN --> EQ["Five-band equalizer<br/>24 kHz"]
+    EQ --> EXTRA["Notch / noise reduction / AGC"]
     EXTRA --> SQ["Squelch"]
     SQ --> DAC["Audio codec<br/>speaker / headphones"]
+    DEMOD --> WFMAF["WFM: de-emphasis and DC filter<br/>+ five-band equalizer, 48 kHz"]
+    WFMAF --> SQ
     DEMOD --> SM["Signal strength<br/>(S-meter)"]
     RING --> SPEC["Spectrum FFT<br/>512 bins"]
     SPEC --> TEL["Host telemetry<br/>waterfall"]
@@ -66,6 +69,10 @@ voice/CW signals:
   width and threshold follow the host settings.
 - **Notch filter** — removes a narrow interfering tone; can be set manually or
   track automatically.
+- **Equalizer** — five-band peaking tone control. The receive profile runs on
+  the common 24 kHz chain for every non-WFM mode, including NFM. WFM has its own
+  profile, applied at 48 kHz after the demodulator's de-emphasis and DC filter.
+  Off or flat by default; the host sends the per-band gains and the enable flag.
 - **Spectral noise reduction** — reduces steady background noise on the audio.
   Off by default; the threshold comes from the host.
 - **AGC** — automatic gain control that holds the audio level steady for the

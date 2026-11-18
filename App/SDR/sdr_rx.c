@@ -12,6 +12,7 @@
 #include "drv_fpga.h"
 #include "sdr_agc.h"
 #include "sdr_am.h"
+#include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
 #include "sdr_nbfm.h"
@@ -209,10 +210,12 @@ static void radio_apply_fade(uint32_t count, uint32_t full) {
     }
 }
 
-/* RX audio DSP hook for the common 24 kHz chain.  Notch and noise reduction
- * will run here once implemented.  AGC is bypassed for FM modes. */
+/* RX audio DSP hook for the common 24 kHz chain.  Equalizer, notch and noise
+ * reduction run here once implemented.  AGC is bypassed for FM modes. */
 static void rx_audio_process(float *samples, uint32_t size,
                              SdrModulation mode) {
+    /* Before the FM return, so NFM still gets the common profile. */
+    Sdr_AudioEq_Process(SDR_AUDIO_EQ_NORMAL, samples, size);
     if (mode == SDR_MOD_NFM || mode == SDR_MOD_WFM) {
         return;
     }
@@ -554,7 +557,9 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
                 }
             }
         } else {
-            /* WFM: the demodulator already resampled to 48 kHz. */
+            /* WFM: the demodulator already resampled to 48 kHz and applied
+             * de-emphasis and the DC filter, so the EQ runs last. */
+            Sdr_AudioEq_Process(SDR_AUDIO_EQ_WFM, s_demod_raw, n);
             audio_out  = s_demod_raw;
             audio_size = n;
         }

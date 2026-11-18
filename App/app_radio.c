@@ -27,6 +27,7 @@
 #include "drv_fpga.h"
 #include "sdr_agc.h"
 #include "sdr_am.h"
+#include "sdr_audio_eq.h"
 #include "sdr_audio_resample.h"
 #include "sdr_cw.h"
 #include "sdr_nb.h"
@@ -255,6 +256,9 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         s_tx_source != APP_PTT_SOURCE_ATU_TUNE &&
         s_tx_source != APP_PTT_SOURCE_SWR_SCAN) {
         App_MicPre_Process(s_mic_audio, n_samples);
+        if (s_tx_mode != SDR_MOD_CW && s_tx_mode != SDR_MOD_CWR) {
+            Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_mic_audio, n_samples);
+        }
     }
 
     for (size_t i = 0; i < n_samples; i++) {
@@ -606,6 +610,7 @@ int App_Radio_Init(void) {
     Sdr_NR_Init();
     Sdr_NB_Init();
     Sdr_AudioResample_Init();
+    Sdr_AudioEq_Init();
     Sdr_Rx_Init();
     Sdr_Squelch_Init();
     Sdr_Tx_Init();

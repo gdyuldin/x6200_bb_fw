@@ -8,7 +8,10 @@ and the special tune carriers used for tuning and SWR scanning.
 
 ```mermaid
 flowchart LR
-    MIC["Microphone / line-in<br/>audio codec"] --> AF["TX audio filter,<br/>compressor + resampling"]
+    MIC["Microphone<br/>audio codec"] --> MICAF["Mic conditioning<br/>+ five-band equalizer"]
+    LINE["Host line-in<br/>audio codec"] --> MIX["TX audio mix"]
+    MICAF --> MIX
+    MIX --> AF["TX audio filter,<br/>compressor + resampling"]
     AF --> MOD["Modulator<br/>per mode"]
     MOD --> IQ["Baseband I/Q<br/>48 kHz"]
     IQ --> ALC["ALC scaling<br/>level + gain limits"]
@@ -52,6 +55,14 @@ The transmit audio source depends on the active mode and the PTT source:
 
 The routing is fixed when the transmission starts and is not re-arranged while
 transmitting.
+
+## Microphone equalizer
+
+The microphone path has a five-band peaking equalizer. It runs after the fixed
+microphone conditioning and before the microphone is mixed with the host
+line-in, so it affects only the microphone: host/line-in audio, digital modes
+and CW/CWR are left untouched. The profile is off or flat by default; the host
+supplies the per-band gains and the enable flag.
 
 ## Audio compression
 

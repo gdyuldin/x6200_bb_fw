@@ -35,14 +35,14 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
 
 - **RX**: LSB, USB (including digital voice modes), CW/CWR, AM/SAM, NFM (with
   selectable 15 / 10 / 7 kHz bandwidth profiles) and WFM demodulation, with
-  channel filtering, noise blanker, spectral noise reduction, notch, AGC and
-  squelch, plus a spectrum/waterfall stream for the host.
-- **TX**: SSB, CW, AM/SAM and NFM modulation, with an audio compressor,
-  automatic level control (per-band level, fast peak protection, reflected-power
-  clamp and external-ALC back-off), PA bias temperature compensation, and
-  host-driven tune carriers for the antenna tuner and SWR scan. NFM deviation
-  follows the selected RX bandwidth profile; the 7 kHz profile transmits flat,
-  without pre-emphasis.
+  channel filtering, noise blanker, spectral noise reduction, notch, five-band
+  equalizer, AGC and squelch, plus a spectrum/waterfall stream for the host.
+- **TX**: SSB, CW, AM/SAM and NFM modulation, with an audio compressor, a
+  five-band microphone equalizer, automatic level control (per-band level, fast
+  peak protection, reflected-power clamp and external-ALC back-off), PA bias
+  temperature compensation, and host-driven tune carriers for the antenna tuner
+  and SWR scan. NFM deviation follows the selected RX bandwidth profile; the
+  7 kHz profile transmits flat, without pre-emphasis.
 - **Protections**: battery and PA temperature, cell/pack voltage and
   state-of-charge, VSWR/reflected power, and a portable power-management and
   safe-shutdown sequence.
@@ -56,9 +56,6 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
 This is a technical preview. A few settings the host GUI can send are accepted
 over the control interface but are currently ignored by the firmware:
 
-- **Equalizer** — the five-band equalizers for RX, WFM and the microphone
-  (`rxeq`, `rxeqwfm`, `miceq`). The values are received, but no equalization is
-  applied.
 - **VOX** — voice-operated transmit settings (gain, anti-vox, delay, enable).
   VOX does not key the transmitter.
 - **AGC fine settings** — AGC knee, slope, hang and time constant. Only the AGC
@@ -70,8 +67,8 @@ over the control interface but are currently ignored by the firmware:
 
 Everything else the host can set — VFOs, mode, AGC speed, RF gain, TX power,
 volume, RX filter window, squelch, noise blanker, noise reduction, notch,
-compressor, keyer, RIT/XIT, ATU, PA bias, split, voice recorder, SWR scan and
-charger — is supported.
+equalizer, compressor, keyer, RIT/XIT, ATU, PA bias, split, voice recorder, SWR
+scan and charger — is supported.
 
 ## Documentation
 

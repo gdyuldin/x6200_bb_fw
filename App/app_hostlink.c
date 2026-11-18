@@ -26,6 +26,7 @@
 #include "drv_nvram.h"
 #include "drv_pa_bias.h"
 #include "sdr_agc.h"
+#include "sdr_audio_eq.h"
 #include "sdr_compressor.h"
 #include "sdr_nb.h"
 #include "sdr_notch.h"
@@ -56,6 +57,13 @@
 /* Command-block words are seeded to 0xFF, so an all-ones word means the host
  * never wrote it. */
 #define HOSTLINK_CMD_WORD_UNSET 0xFFFFFFFFu
+
+/* Equalizer word: five signed 5-bit gains in dB, then the enable bit. */
+#define HOSTLINK_EQ_BAND_BITS 5u
+#define HOSTLINK_EQ_BAND_MASK 0x1Fu
+#define HOSTLINK_EQ_FIELD_SIGN 0x10u
+#define HOSTLINK_EQ_FIELD_BIAS 0x20u
+#define HOSTLINK_EQ_ENABLE_BIT 0x02000000u
 
 /* sple_atue_trx field bits. */
 #define SPLE_ATUE_TRX_SPLIT          0x00000002u
@@ -116,6 +124,9 @@ typedef enum {
     HOSTLINK_CMD_IDX_RXFILTER = 30u,
     HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN = 33u,
     HOSTLINK_CMD_IDX_QSKTIME_KR = 34u,
+    HOSTLINK_CMD_IDX_RXEQ       = 35u,
+    HOSTLINK_CMD_IDX_RXEQWFM    = 36u,
+    HOSTLINK_CMD_IDX_MICEQ      = 37u,
     HOSTLINK_CMD_IDX_BIASDRIVE_BIASFINAL = 41u,
     HOSTLINK_CMD_IDX_RIT = 42u,
     HOSTLINK_CMD_IDX_XIT = 43u
@@ -616,6 +627,51 @@ static void cmd_qsktime_kr(uint32_t value) {
     App_RadioState_SetCwQskTimeAndRatio(qsk_time, dot_dash_ratio);
 }
 
+/* A band field is a 5-bit two's complement value in whole dB. */
+static int8_t eq_band_db(uint32_t raw) {
+    int32_t db = (int32_t)(raw & HOSTLINK_EQ_BAND_MASK);
+
+    if ((raw & HOSTLINK_EQ_FIELD_SIGN) != 0u) {
+        db -= HOSTLINK_EQ_FIELD_BIAS;
+    }
+    return (int8_t)((db < -10) ? -10 : (db > 10) ? 10 : db);
+}
+
+static void eq_word_apply(uint32_t value, SdrAudioEqProfile profile,
+                          const char *name) {
+    static const int8_t zero[SDR_AUDIO_EQ_BAND_COUNT] = { 0 };
+    int8_t gains[SDR_AUDIO_EQ_BAND_COUNT];
+    bool   enabled;
+
+    if (value == HOSTLINK_CMD_WORD_UNSET) {
+        LOG_DEBUG("%s unset, disabled", name);
+        Sdr_AudioEq_SetProfile(profile, false, zero);
+        return;
+    }
+
+    enabled = (value & HOSTLINK_EQ_ENABLE_BIT) != 0u;
+    for (uint32_t i = 0; i < SDR_AUDIO_EQ_BAND_COUNT; i++) {
+        gains[i] = eq_band_db(value >> (HOSTLINK_EQ_BAND_BITS * i));
+    }
+
+    LOG_DEBUG("%s %u gains %d %d %d %d %d", name, (unsigned)enabled,
+              (int)gains[0], (int)gains[1], (int)gains[2], (int)gains[3],
+              (int)gains[4]);
+    Sdr_AudioEq_SetProfile(profile, enabled, gains);
+}
+
+static void cmd_rxeq(uint32_t value) {
+    eq_word_apply(value, SDR_AUDIO_EQ_NORMAL, "rxeq");
+}
+
+static void cmd_rxeqwfm(uint32_t value) {
+    eq_word_apply(value, SDR_AUDIO_EQ_WFM, "rxeqwfm");
+}
+
+static void cmd_miceq(uint32_t value) {
+    eq_word_apply(value, SDR_AUDIO_EQ_MIC, "miceq");
+}
+
 static void cmd_atu_network(uint32_t value) {
     /* [7:0] = C code, [15:8] = L code, [16] = switch. */
     uint8_t c  = (uint8_t)(value & 0xFFu);
@@ -659,6 +715,9 @@ static void (*const s_cmd_handlers[HOSTLINK_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_CMD_IDX_KS_KM_KIMB_CWTONE_CWVOL_CWTRAIN] =
         cmd_ks_km_kimb_cwtone_cwvol_cwtrain,
     [HOSTLINK_CMD_IDX_QSKTIME_KR] = cmd_qsktime_kr,
+    [HOSTLINK_CMD_IDX_RXEQ]       = cmd_rxeq,
+    [HOSTLINK_CMD_IDX_RXEQWFM]    = cmd_rxeqwfm,
+    [HOSTLINK_CMD_IDX_MICEQ]      = cmd_miceq,
 };
 
 /*
