@@ -13,7 +13,7 @@
  * same clock generator, so every audio/FPGA tick rate derives from this. */
 #define BOARD_AUDIO_SAMPLE_RATE_HZ   48000u
 /* ADC DC-blocker cutoff, 1st-order Butterworth highpass. */
-#define BOARD_AUDIO_DC_BLOCKER_HZ    60u
+#define BOARD_AUDIO_DC_BLOCKER_HZ    50u
 
 #define BOARD_BUTTONS_PERIOD_MS      20u
 #define BOARD_HOUSEKEEPING_PERIOD_MS 1000u
