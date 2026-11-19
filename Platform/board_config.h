@@ -88,6 +88,10 @@
 #define BOARD_PROTECT_SAMPLE_DIV         50u
 /* Consecutive failed bursts before the cached data counts as unknown. */
 #define BOARD_PROTECT_I2C_FAIL_MAX       3u
+/* Bursts a changed adapter state must persist before it is accepted. */
+#define BOARD_PROTECT_ADAPTER_DEBOUNCE_SAMPLES      2u
+/* Bursts of safe data before charging may be allowed. */
+#define BOARD_PROTECT_CHARGE_ENABLE_DEBOUNCE_SAMPLES 2u
 
 /*
  * Charge-current policy: precharge at low current when a cell is weak (reuses

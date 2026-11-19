@@ -31,8 +31,11 @@ static AppProtectSnapshot    s_snap;
 static uint32_t              s_tick;
 static uint8_t               s_fail_streak;
 static AppProtectChargeState s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
-static bool                  s_inhibit_desired;
+static bool                  s_inhibit_desired = true;
 static bool                  s_adapter_present_prev;
+static uint8_t               s_adapter_debounce;
+static bool                  s_adapter_seeded;
+static uint8_t               s_charge_allow_samples;
 /* Host/NVPARAM charger-enable preference; false inhibits charging unless a
  * protection trip already does. Written from the main loop, read by the tick. */
 static volatile bool         s_user_charge_enabled = true;
@@ -127,7 +130,6 @@ static void apply_charge(void) {
         s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
         return;
     }
-    s_inhibit_desired = charge_inhibit_now();
     if (s_inhibit_desired) {
         if (s_inhibit_written != APP_PROTECT_CHARGE_INHIBITED &&
             Drv_Charger_InhibitCharge() == 0) {
@@ -168,12 +170,35 @@ static void sample_burst(void) {
         }
     }
 
-    s_snap.adapter_present = s_snap.vext_mv >= APP_PROTECT_DC_PRESENT_MV;
+    {
+        bool raw_present = s_snap.vext_mv >= APP_PROTECT_DC_PRESENT_MV;
+
+        if (!s_adapter_seeded) {
+            s_adapter_seeded = true;
+            s_snap.adapter_present = raw_present;
+            s_adapter_present_prev = raw_present;
+            s_adapter_debounce = 0u;
+        } else if (raw_present != s_snap.adapter_present) {
+            if (s_adapter_debounce < BOARD_PROTECT_ADAPTER_DEBOUNCE_SAMPLES) {
+                s_adapter_debounce++;
+            }
+            if (s_adapter_debounce >= BOARD_PROTECT_ADAPTER_DEBOUNCE_SAMPLES) {
+                s_snap.adapter_present = raw_present;
+                s_adapter_debounce = 0u;
+            }
+        } else {
+            s_adapter_debounce = 0u;
+        }
+    }
     if (s_snap.adapter_present && !s_adapter_present_prev) {
         /* Power restored: the BQ24725 has reset to its defaults, so run a
-         * full bring-up again and force the next charge write. */
+         * full bring-up again and immediately force an inhibit write to close
+         * the default-charge window before safe data is confirmed. */
         (void)Drv_Charger_Init();
         s_inhibit_written = APP_PROTECT_CHARGE_UNSYNCED;
+        s_inhibit_desired = true;
+        s_charge_allow_samples = 0u;
+        apply_charge();
     }
     s_adapter_present_prev = s_snap.adapter_present;
 
@@ -198,6 +223,17 @@ static void sample_burst(void) {
         s_fail_streak++;
         if (s_fail_streak >= BOARD_PROTECT_I2C_FAIL_MAX) {
             s_snap.data_valid = false;
+        }
+    }
+
+    /* Inhibit is immediate; only allowing charge waits for stable safe data. */
+    if (charge_inhibit_now()) {
+        s_charge_allow_samples = 0u;
+        s_inhibit_desired = true;
+    } else if (s_charge_allow_samples < BOARD_PROTECT_CHARGE_ENABLE_DEBOUNCE_SAMPLES) {
+        s_charge_allow_samples++;
+        if (s_charge_allow_samples >= BOARD_PROTECT_CHARGE_ENABLE_DEBOUNCE_SAMPLES) {
+            s_inhibit_desired = false;
         }
     }
 
@@ -311,7 +347,6 @@ static void evaluate(void) {
     int32_t  cmax;
     int32_t  cmin;
     bool     pa_hot_or_fault;
-    bool     inhibit;
     bool     cell_uv_prev = s_cell_uv;
     uint32_t flags;
 
@@ -381,11 +416,11 @@ static void evaluate(void) {
         App_Ptt_ForceRx();
     }
 
-    /* Charge inhibit: user preference, unknown data or a temperature/
-     * over-voltage trip. */
-    inhibit = charge_inhibit_now();
-    if (inhibit != s_inhibit_desired) {
-        s_inhibit_desired = inhibit;
+    /* A new inhibit trip is applied immediately; allowing charge is debounced
+     * in sample_burst(). */
+    if (charge_inhibit_now() && !s_inhibit_desired) {
+        s_inhibit_desired = true;
+        s_charge_allow_samples = 0u;
         apply_charge();
     } else if (s_cell_uv != cell_uv_prev && !s_inhibit_desired) {
         /* Weak-cell edge: switch precharge <-> normal current without waiting
