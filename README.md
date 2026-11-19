@@ -37,8 +37,8 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
   selectable 15 / 10 / 7 kHz bandwidth profiles) and WFM demodulation, with
   channel filtering, noise blanker, spectral noise reduction, notch, five-band
   equalizer, AGC and squelch, plus a spectrum/waterfall stream for the host.
-- **TX**: SSB, CW, AM/SAM and NFM modulation, with an audio compressor, a
-  five-band microphone equalizer, automatic level control (per-band level, fast
+- **TX**: SSB, CW, AM/SAM and NFM modulation, with a microphone audio compressor,
+  a five-band microphone equalizer, automatic level control (per-band level, fast
   peak protection, reflected-power clamp and external-ALC back-off), PA bias
   temperature compensation, and host-driven tune carriers for the antenna tuner
   and SWR scan. NFM deviation follows the selected RX bandwidth profile; the
@@ -49,7 +49,7 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
 - **Control**: I2C command interface from the GUI application and a UART
   telemetry/waterfall link back to it.
 - **Service**: a serial console with calibration modes for PA bias, TX level and
-  the audio compressor (Debug builds only).
+  the microphone audio compressor (Debug builds only).
 
 ## Not implemented yet
 
@@ -67,8 +67,8 @@ over the control interface but are currently ignored by the firmware:
 
 Everything else the host can set — VFOs, mode, AGC speed, RF gain, TX power,
 volume, RX filter window, squelch, noise blanker, noise reduction, notch,
-equalizer, compressor, keyer, RIT/XIT, ATU, PA bias, split, voice recorder, SWR
-scan and charger — is supported.
+equalizer, microphone compressor, keyer, RIT/XIT, ATU, PA bias, split, voice
+recorder, SWR scan and charger — is supported.
 
 ## Documentation
 

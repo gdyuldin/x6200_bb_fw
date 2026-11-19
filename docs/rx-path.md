@@ -45,7 +45,8 @@ for the codec.
 
 All sideband modes (`LSB`/`USB`, including the `-D` variants) share the same
 demodulator and channel filtering. The `-D` suffix matters mainly on transmit,
-where it selects the host audio input for data modes.
+where it selects the USB line-in for data modes, or the host line-in when keyed by
+the host.
 
 NFM keeps three channel-filter profiles; the host's RX window width selects the
 profile (15 / 10 / 7 kHz, i.e. 5 / 2.5 / 1 kHz deviation). The selected profile

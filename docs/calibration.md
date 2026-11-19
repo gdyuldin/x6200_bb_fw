@@ -1,9 +1,9 @@
 # Calibration modes
 
 The firmware provides a serial console with a few factory/service calibration
-modes. They are used to trim the PA bias, the transmit level and the audio
-compressor, typically while watching an external instrument (for example an
-ammeter for the bias currents).
+modes. They are used to trim the PA bias, the transmit level and the microphone
+audio compressor, typically while watching an external instrument (for example
+an ammeter for the bias currents).
 
 The console is part of the Debug build only. Release firmware does not start
 reception on the debug serial port, so stray bytes cannot switch the device into
@@ -36,7 +36,7 @@ silences its periodic output.
 | `q` or `Esc` | Leave the current mode |
 | `o` | Enter the PA bias mode |
 | `a` | Enter the ALC (transmit level) mode |
-| `c` | Enter the audio compressor mode |
+| `c` | Enter the microphone audio compressor mode |
 | `u` | Enter the CPU usage mode |
 
 ## PA bias mode (`o`)
@@ -73,7 +73,7 @@ second. The level adjusts the per-band drive; the power correction compensates
 the frequency response of the coupler/detector so the displayed power matches the
 true power on the higher bands.
 
-## Audio compressor mode (`c`)
+## Microphone audio compressor mode (`c`)
 
 | Key | Action |
 |---|---|
@@ -84,7 +84,8 @@ true power on the higher bands.
 | `q` | Leave the mode |
 
 While transmitting, the mode prints the input and output RMS levels, the applied
-gain and the threshold once per second.
+gain and the threshold once per second. The compressor and voice clipper apply
+only to the microphone input; host and USB audio bypass them.
 
 ## CPU usage mode (`u`)
 

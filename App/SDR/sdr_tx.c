@@ -165,7 +165,8 @@ static void apply_pending(void) {
 }
 
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
-                    float *out_i, float *out_q, float *monitor)
+                    bool mic_input, float *out_i, float *out_q,
+                    float *monitor)
 {
     if (out_i == 0 || out_q == 0) {
         return;
@@ -189,9 +190,13 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
 
     if (plan->needs_audio) {
         arm_biquad_cascade_df1_f32(&s_hpf_inst, audio48, s_audio_bpf, n);
-        /* Perhaps, disable compressor and clipper for digital modes */
-        Sdr_Compressor_Process(s_audio_bpf, n);
-        Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf, s_audio_bpf, n);
+        /* Voice processing only for the microphone input; host and USB audio
+         * bypass the compressor and the voice clipper. */
+        if (mic_input) {
+            Sdr_Compressor_Process(s_audio_bpf, n);
+            Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf,
+                                    s_audio_bpf, n);
+        }
         arm_biquad_cascade_df1_f32(&s_lpf_inst, s_audio_bpf, s_audio_bpf, n);
         arm_copy_f32(s_audio_bpf, monitor, n);
 

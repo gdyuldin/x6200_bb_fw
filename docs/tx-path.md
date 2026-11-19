@@ -1,17 +1,22 @@
 # Transmit path
 
-This document describes how microphone or host audio becomes a radio-frequency
-signal: the supported transmit modes, the automatic level control, the PA chain
-and the special tune carriers used for tuning and SWR scanning.
+This document describes how microphone, host or USB audio becomes a
+radio-frequency signal: the supported transmit modes, the automatic level
+control, the PA chain and the special tune carriers used for tuning and SWR
+scanning.
 
 ## Signal flow
 
 ```mermaid
 flowchart LR
     MIC["Microphone<br/>audio codec"] --> MICAF["Mic conditioning<br/>+ five-band equalizer"]
-    LINE["Host line-in<br/>audio codec"] --> MIX["TX audio mix"]
-    MICAF --> MIX
-    MIX --> AF["TX audio filter,<br/>compressor + resampling"]
+    MICAF --> SELECT["TX audio input select"]
+    USB["USB line-in<br/>audio codec"] --> SELECT
+    HOST["Host line-in<br/>audio codec"] --> SELECT
+    SELECT --> VOICE{"Microphone input?"}
+    VOICE -->|yes| COMP["Compressor + voice clipper"]
+    VOICE -->|no| AF["TX audio filter<br/>+ resampling"]
+    COMP --> AF
     AF --> MOD["Modulator<br/>per mode"]
     MOD --> IQ["Baseband I/Q<br/>48 kHz"]
     IQ --> ALC["ALC scaling<br/>level + gain limits"]
@@ -34,7 +39,7 @@ measured after the PA and fed back into the level control and the protections.
 | Mode | Description |
 |---|---|
 | LSB, USB | Lower/upper sideband voice |
-| LSB-D, USB-D | Sideband data modes; take the host audio input |
+| LSB-D, USB-D | Sideband data modes; take the USB line-in, or the host line-in when keyed by the host |
 | CW, CWR | Morse transmission from the internal keyer |
 | AM, SAM | Amplitude modulation |
 | NFM | Narrowband FM voice. Deviation follows the selected RX bandwidth profile (15 / 10 / 7 kHz → 5 / 2.5 / 1 kHz); the 7 kHz profile is flat, without pre-emphasis |
@@ -45,31 +50,40 @@ the bandwidth profile selected for receive.
 
 ## Audio input routing
 
-The transmit audio source depends on the active mode and the PTT source:
+The transmit audio source depends on the active mode and the PTT source. Exactly
+one input is used; the inputs are not mixed.
 
-- Voice and FM modes use the microphone as the primary input.
-- Digital (`-D`) sideband modes and host-keyed transmissions use the host/line-in
-  audio input.
-- CW and CWR ignore the host audio input entirely and use the internal keyer
-  (paddle or host key).
+- Host-keyed transmissions (`MTX`) use the host line-in for voice and digital
+  modes. CW ignores the host key flag.
+- `CIVPTT` from the external computer over USB uses the USB line-in for voice and
+  digital modes. CW/CWR use no audio input.
+- Digital (`-D`) sideband modes use the USB line-in for all keying sources except
+  the host; tune and scan carriers use no audio.
+- Voice and FM modes use the microphone when keyed by the microphone PTT, hand
+  PTT, CW key or a calibration request.
+- CW and CWR use no audio input; the internal keyer generates the signal.
+- ATU tune and SWR scan use no audio input; they generate an unmodulated carrier.
 
 The routing is fixed when the transmission starts and is not re-arranged while
-transmitting.
+transmitting. The microphone pre-conditioning and equalizer apply only to the
+microphone input; the host and USB line-ins bypass them.
 
 ## Microphone equalizer
 
 The microphone path has a five-band peaking equalizer. It runs after the fixed
-microphone conditioning and before the microphone is mixed with the host
-line-in, so it affects only the microphone: host/line-in audio, digital modes
-and CW/CWR are left untouched. The profile is off or flat by default; the host
-supplies the per-band gains and the enable flag.
+microphone conditioning and applies only when the microphone is the selected
+input. Host line-in, USB line-in, digital modes and CW/CWR are left untouched.
+The profile is off or flat by default; the host supplies the per-band gains and
+the enable flag.
 
-## Audio compression
+## Microphone audio compression
 
-Before modulation, the transmit audio passes through an audio compressor that
-raises the average loudness of voice for a given peak level. Its threshold can be
-adjusted, and it can be enabled or disabled, from the calibration console (see
-[calibration.md](calibration.md)).
+The microphone input passes through a voice compressor and a voice soft clipper
+before modulation. The compressor raises the average loudness of voice for a
+given peak level. Its threshold can be adjusted, and it can be enabled or
+disabled, from the calibration console (see [calibration.md](calibration.md)).
+Host and USB line-in audio bypass the compressor and the voice clipper. The
+AM/SAM path still applies its own asymmetric modulator clipper.
 
 ## Automatic level control (ALC)
 

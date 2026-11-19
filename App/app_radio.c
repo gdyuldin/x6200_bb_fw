@@ -86,7 +86,15 @@ typedef struct {
     float         env_step;
 } AppRadioCarrier;
 
+typedef enum {
+    APP_RADIO_TX_IN_NONE = 0,
+    APP_RADIO_TX_IN_MIC,
+    APP_RADIO_TX_IN_USB,
+    APP_RADIO_TX_IN_HOST
+} AppRadioTxInput;
+
 static AppRadioCarrier s_carrier;
+static AppRadioTxInput s_tx_audio_in = APP_RADIO_TX_IN_NONE;
 
 /* TX publish staging: convert one I2S block of float I/Q to Q1.31 before
  * handing it to the FPGA driver. Small fixed buffers keep the conversion off
@@ -213,6 +221,25 @@ static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
     }
 }
 
+/* Select the single TX audio input. MTX always takes the host line-in, CIVPTT
+ * and digital modes take the USB line-in, and voice modes take the microphone.
+ * Tune carriers and CW do not use audio. */
+static AppRadioTxInput audio_tx_input_select(AppPttSource source, SdrModulation mode) {
+    if (source == APP_PTT_SOURCE_ATU_TUNE ||
+        source == APP_PTT_SOURCE_SWR_SCAN ||
+        mode == SDR_MOD_CW || mode == SDR_MOD_CWR) {
+        return APP_RADIO_TX_IN_NONE;
+    }
+    if (source == APP_PTT_SOURCE_MTX) {
+        return APP_RADIO_TX_IN_HOST;
+    }
+    if (source == APP_PTT_SOURCE_CIVPTT ||
+        mode == SDR_MOD_LSB_D || mode == SDR_MOD_USB_D) {
+        return APP_RADIO_TX_IN_USB;
+    }
+    return APP_RADIO_TX_IN_MIC;
+}
+
 static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, unsigned n_samples,
                            void *ctx) {
     (void)ctx;
@@ -233,38 +260,48 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         }
     }
 
-    /* Build the modulation input from the stereo ADC pair. Host line-in (right
-     * ADC) is used only for a host-keyed (mtx) TX: digital modes take it alone,
-     * voice modes mix it with the microphone, CW ignores it. */
-    bool  host_keyed = s_radio_mode == APP_RADIO_MODE_TX &&
-                       s_tx_source == APP_PTT_SOURCE_MTX;
-    bool  host_only  = host_keyed &&
-                       (s_tx_mode == SDR_MOD_LSB_D ||
-                        s_tx_mode == SDR_MOD_USB_D);
-    bool  host_used  = host_keyed && s_tx_mode != SDR_MOD_CW &&
-                       s_tx_mode != SDR_MOD_CWR;
-    float tx_mic_k   = host_only ? 0.0f : 1.0f;
-    float tx_host_k  = host_used ? 1.0f : 0.0f;
-    float audio_in_q31_to_f = 20.0f / Q31_SCALE;
+    /* Build the modulation input from the stereo ADC pair. The PTT source and
+     * modulation select one input: MTX takes the host line-in (right ADC),
+     * CIVPTT and digital modes take the USB line-in (left ADC), and voice modes
+     * take the microphone (left ADC). Tune carriers and CW use no audio. */
+    float audio_in_q31_to_f = 1.0f / Q31_SCALE;
+    AppRadioTxInput tx_in = s_radio_mode == APP_RADIO_MODE_TX
+                             ? s_tx_audio_in
+                             : APP_RADIO_TX_IN_NONE;
+    float left_in_k  = 0.0f;
+    float right_in_k = 0.0f;
 
-    for (size_t i = 0; i < n_samples; i++) {
-        s_mic_audio[i] = (float)in_audio_buf[2 * i] * audio_in_q31_to_f;
+    switch (tx_in) {
+    case APP_RADIO_TX_IN_MIC:
+        left_in_k = 20.0f * audio_in_q31_to_f;
+        break;
+    case APP_RADIO_TX_IN_USB:
+        left_in_k = audio_in_q31_to_f;
+        break;
+    case APP_RADIO_TX_IN_HOST:
+        right_in_k = audio_in_q31_to_f;
+        break;
+    case APP_RADIO_TX_IN_NONE:
+    default:
+        break;
     }
 
-    /* Some preprocess for handle mic */
-    if (s_radio_mode == APP_RADIO_MODE_TX && tx_mic_k > 0.0f &&
-        s_tx_source != APP_PTT_SOURCE_ATU_TUNE &&
-        s_tx_source != APP_PTT_SOURCE_SWR_SCAN) {
-        App_MicPre_Process(s_mic_audio, n_samples);
-        if (s_tx_mode != SDR_MOD_CW && s_tx_mode != SDR_MOD_CWR) {
-            Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_mic_audio, n_samples);
+    for (size_t i = 0; i < n_samples; i++) {
+        s_mic_audio[i] = (float)in_audio_buf[2 * i] * left_in_k;
+    }
+
+    /* Mic conditioning only for the hand microphone; the USB and host inputs
+     * bypass it. */
+    if (tx_in == APP_RADIO_TX_IN_MIC) {
+        if (s_applied_mic == (uint8_t)APP_RADIO_MIC_HANDLE) {
+            App_MicPre_Process(s_mic_audio, n_samples);
         }
+        Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_mic_audio, n_samples);
     }
 
     for (size_t i = 0; i < n_samples; i++) {
-        s_in_audio[i] = s_mic_audio[i] * tx_mic_k +
-                        (float)in_audio_buf[2 * i + 1] *
-                            audio_in_q31_to_f * tx_host_k;
+        s_in_audio[i] = s_mic_audio[i] +
+                        (float)in_audio_buf[2 * i + 1] * right_in_k;
     }
 
     /* One multiplier per DAC per block: left DAC (HPR + host) and
@@ -281,7 +318,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
              * as the modulation input. s_in_audio stays a TX-only buffer.
              * The Q31 factors cancel, so the ADC-to-DAC transfer is folded into
              * one coefficient per channel. */
-            const float mic_k  = audio_in_q31_to_f * left_audio_out_k;
+            const float mic_k  = 20.0f * audio_in_q31_to_f * left_audio_out_k;
             const float host_k = audio_in_q31_to_f * right_audio_out_k;
 
             for (size_t i = 0; i < n_samples; i++) {
@@ -321,6 +358,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                                 DRV_CODEC_BLOCK_FRAMES);
         } else {
             Sdr_Tx_Process(s_in_audio, DRV_CODEC_BLOCK_FRAMES, s_tx_mode,
+                           tx_in == APP_RADIO_TX_IN_MIC,
                            s_tx_pub_f_i, s_tx_pub_f_q, s_mon_audio);
 
             if (!s_tx_signal_inhibit) {
@@ -533,26 +571,30 @@ static void audio_apply_rx_normal(void) {
 }
 
 static void audio_apply_tx_input(void) {
-    SdrModulation mode;
+    AppRadioTxInput input = audio_tx_input_select(s_tx_source,
+                                                  App_RadioState_GetTxMode());
 
-    if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
-        s_tx_source == APP_PTT_SOURCE_SWR_SCAN) {
-        return; /* the tune carrier does not use the audio input path */
-    }
-    /* Host-keyed TX: the microphone stays on the left ADC and the host
-     * line-in is added on the right one; the ISR picks the source per mode. */
-    if (s_tx_source == APP_PTT_SOURCE_MTX) {
+    s_tx_audio_in = input;
+    switch (input) {
+    case APP_RADIO_TX_IN_MIC:
         audio_apply_mic();
-        audio_apply_input_r(DRV_CODEC_IN_R_HOST, APP_RADIO_TX_HOST_IN_GAIN);
-        return;
-    }
-    /* Digital modes expect an external source regardless of how TX was keyed. */
-    mode = App_RadioState_GetTxMode();
-    if (s_tx_source == APP_PTT_SOURCE_CIVPTT || mode == SDR_MOD_LSB_D ||
-        mode == SDR_MOD_USB_D) {
+        audio_apply_input_r(DRV_CODEC_IN_R_NONE, 0u);
+        break;
+    case APP_RADIO_TX_IN_USB:
         audio_apply_usb();
-    } else {
-        audio_apply_mic();
+        audio_apply_input_r(DRV_CODEC_IN_R_NONE, 0u);
+        break;
+    case APP_RADIO_TX_IN_HOST:
+        audio_apply_input_gain(DRV_CODEC_IN_L_NONE, 0u);
+        audio_apply_input_r(DRV_CODEC_IN_R_HOST, APP_RADIO_TX_HOST_IN_GAIN);
+        App_MicPre_SetEnabled(false);
+        break;
+    case APP_RADIO_TX_IN_NONE:
+    default:
+        audio_apply_input_gain(DRV_CODEC_IN_L_NONE, 0u);
+        audio_apply_input_r(DRV_CODEC_IN_R_NONE, 0u);
+        App_MicPre_SetEnabled(false);
+        break;
     }
 }
 

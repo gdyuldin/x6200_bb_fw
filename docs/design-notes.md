@@ -279,14 +279,14 @@ Consequence: a new regulation or protection layer composes with `min` and must b
 an absolute gain limit; never multiply two regulators together.
 
 ### The transmitted signal is a scaled copy of a unit-scale input
-Context: modulator, audio compressor, clipper and the mode-specific headroom all
-act on the TX signal before the FPGA.
+Context: the modulator, the microphone audio compressor and voice clipper, and
+the mode-specific headroom all act on the TX signal before the FPGA.
 Decision: the modulator output is normalized to unit scale (FM is constant
-modulus at that level). The compressor may drive slightly above it and the
-clipper trims the excess; AM and FM additionally lower the level so peaks that
-re-grow after the clipper and the channel filter do not overmodulate. The single
-shift into the Q1.31 domain is applied once, at the float-to-fixed boundary, and
-the spectrum is taken from this pre-ALC normalized signal.
+modulus at that level). The microphone compressor may drive slightly above it and
+the voice clipper trims the excess; AM and FM additionally lower the level so
+peaks that re-grow after the clipper and the channel filter do not overmodulate.
+The single shift into the Q1.31 domain is applied once, at the float-to-fixed
+boundary, and the spectrum is taken from this pre-ALC normalized signal.
 Why: one normalized domain keeps the ALC transfer and the per-band level
 calibration meaningful and mode-independent, and giving AM/FM explicit headroom
 prevents overmodulation after filtering.

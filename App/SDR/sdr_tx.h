@@ -29,13 +29,16 @@ void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz);
  * audio48  : DRV_CODEC_BLOCK_FRAMES mono samples, 48 kHz
  * n        : number of samples in audio48
  * mode     : current TX modulation
+ * mic_input: true when audio48 comes from the microphone; the voice
+ *            compressor and soft clipper run only for this input
  * out_i/q  : destination buffers, DRV_CODEC_BLOCK_FRAMES samples each
  *
  * Unsupported or audio-less modes write zeros.  Both output buffers are always
  * filled with n samples.
  */
 void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
-                    float *out_i, float *out_q, float *monitor);
+                    bool mic_input, float *out_i, float *out_q,
+                    float *monitor);
 
 /* True when the mode has a TX modulator and can be selected for transmit. */
 bool Sdr_Tx_ModeSupported(SdrModulation mode);
