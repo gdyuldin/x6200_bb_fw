@@ -2,8 +2,6 @@
 
 #include "main.h"
 
-#include "app_scheduler.h"
-#include "board_config.h"
 #include "bsp_gpio.h"
 #include "bsp_log.h"
 #include "drv_adc_mon.h"
@@ -19,12 +17,7 @@ static BspPin const s_detect[3] = {
     { BOARD_DETECT_2_GPIO_Port, BOARD_DETECT_2_Pin },
 };
 
-static uint32_t s_button_mask;
-static uint8_t  s_hw_rev;
-
-static void periph_poll(void) {
-    Drv_Pca9535_ReadButtons(&s_button_mask);
-}
+static uint8_t s_hw_rev;
 
 static uint8_t periph_read_hw_rev(void) {
     uint8_t n = 0;
@@ -45,11 +38,7 @@ int App_Periph_Init(void) {
     if (Drv_AdcMon_Init() != 0) {
         return -1;
     }
-    return App_Scheduler_Add(periph_poll, BOARD_BUTTONS_PERIOD_MS);
-}
-
-uint32_t App_Periph_GetButtonMask(void) {
-    return s_button_mask;
+    return 0;
 }
 
 uint8_t App_Periph_HwRev(void) {

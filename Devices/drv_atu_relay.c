@@ -2,13 +2,7 @@
 
 #include <stddef.h>
 
-#include "bsp_i2c_bus.h"
-#include "bsp_log.h"
-#include "bsp_time.h"
-
-#define LOG_TAG "drv.atu_relay"
-
-#define ATU_RELAY_REG_OUTPUT 0x02u
+#include "drv_pca9535.h"
 
 /* Expander addresses: the L/C banks share 0x24, the switch and tuner_on live in
  * bits [2:0] of 0x21 (see header for the ownership note). */
@@ -26,16 +20,17 @@
 #define ATU_RELAY_SW_STEP_MS     30u
 
 typedef struct {
-    uint8_t addr;
-    uint8_t phases;  /* number of writes in the sequence */
-    uint8_t step_ms; /* dwell between phases */
+    uint8_t  addr;
+    uint16_t mask;
+    uint8_t  phases;  /* number of writes in the sequence */
+    uint8_t  step_ms; /* dwell between phases */
 } AtuRelayGroupCfg;
 
 static const AtuRelayGroupCfg s_cfg[DRV_ATU_GROUP_COUNT] = {
-    [DRV_ATU_GROUP_L]      = { ATU_RELAY_ADDR_LC, 4u, ATU_RELAY_LC_STEP_MS },
-    [DRV_ATU_GROUP_C]      = { ATU_RELAY_ADDR_LC, 4u, ATU_RELAY_LC_STEP_MS },
-    [DRV_ATU_GROUP_SWITCH] = { ATU_RELAY_ADDR_SW, 2u, ATU_RELAY_SW_STEP_MS },
-    [DRV_ATU_GROUP_ON]     = { ATU_RELAY_ADDR_SW, 2u, ATU_RELAY_SW_STEP_MS },
+    [DRV_ATU_GROUP_L]      = { ATU_RELAY_ADDR_LC, 0x007Eu, 4u, ATU_RELAY_LC_STEP_MS },
+    [DRV_ATU_GROUP_C]      = { ATU_RELAY_ADDR_LC, 0x3F00u, 4u, ATU_RELAY_LC_STEP_MS },
+    [DRV_ATU_GROUP_SWITCH] = { ATU_RELAY_ADDR_SW, 0x0007u, 2u, ATU_RELAY_SW_STEP_MS },
+    [DRV_ATU_GROUP_ON]     = { ATU_RELAY_ADDR_SW, 0x0007u, 2u, ATU_RELAY_SW_STEP_MS },
 };
 
 /* Last committed selection per group; -1 = never written (cache poisoned). */
@@ -46,11 +41,11 @@ static int16_t     s_cached[DRV_ATU_GROUP_COUNT];
  * another sequence is in flight is held here instead of aborting it. */
 static int16_t     s_want[DRV_ATU_GROUP_COUNT];
 
-static bool        s_busy;
-static DrvAtuGroup s_active;
-static uint8_t     s_sel;
-static uint8_t     s_phase;
-static uint32_t    s_deadline;
+static bool          s_busy;
+static DrvAtuGroup   s_active;
+static uint8_t       s_sel;
+static uint16_t      s_values[4];
+static DrvPca9535Sequence s_seq;
 
 /* Code-bit to relay-coil mapping for the two latching banks (board wire layout).
  * The code bits drive the coils active-low; code bits 6/7 are not connected.
@@ -136,30 +131,24 @@ static uint16_t atu_relay_value(DrvAtuGroup g, uint8_t phase, uint8_t sel) {
     }
 }
 
-static int atu_relay_write(DrvAtuGroup g, uint16_t value) {
-    const uint8_t buf[3] = { ATU_RELAY_REG_OUTPUT,
-                             (uint8_t)(value & 0xFFu),
-                             (uint8_t)(value >> 8) };
-    int rc = Bsp_I2c_WriteTimeout(BSP_I2C_BUS_1, s_cfg[g].addr, buf, sizeof(buf),
-                                  DRV_ATU_RELAY_XFER_TIMEOUT_MS);
-
-    if (rc != 0) {
-        LOG_WARN("write 0x%02X failed (%d)", (unsigned)s_cfg[g].addr, rc);
-    }
-    return rc;
-}
-
 /* Start the pulse sequence for g; its deferred request is consumed. */
 static void atu_relay_begin(DrvAtuGroup g, uint8_t sel) {
-    s_want[g]  = -1;
-    s_active   = g;
-    s_sel      = sel;
-    s_phase    = 1u;
-    s_busy     = true;
-    s_deadline = Bsp_Time_GetMs() + s_cfg[g].step_ms;
+    const AtuRelayGroupCfg *cfg = &s_cfg[g];
 
-    /* Phase 0 energizes the coil bank with the fill mask immediately. */
-    atu_relay_write(g, atu_relay_value(g, 0u, sel));
+    for (uint8_t p = 0u; p < cfg->phases; ++p) {
+        s_values[p] = atu_relay_value(g, p, sel);
+    }
+    s_want[g] = -1;
+    s_active  = g;
+    s_sel     = sel;
+    s_busy    = true;
+
+    s_seq.addr7   = cfg->addr;
+    s_seq.mask    = cfg->mask;
+    s_seq.values  = s_values;
+    s_seq.count   = cfg->phases;
+    s_seq.step_ms = cfg->step_ms;
+    (void)Drv_Pca9535_SequenceStart(&s_seq);
 }
 
 /* Run the oldest deferred request that still differs from the relay state. */
@@ -216,18 +205,12 @@ void Drv_AtuRelay_Tick(void) {
     if (!s_busy) {
         return;
     }
-    if ((int32_t)(Bsp_Time_GetMs() - s_deadline) < 0) {
+    (void)Drv_Pca9535_SequenceTick(&s_seq);
+    if (Drv_Pca9535_SequenceBusy(&s_seq)) {
         return;
     }
 
-    if (s_phase < s_cfg[s_active].phases) {
-        atu_relay_write(s_active, atu_relay_value(s_active, s_phase, s_sel));
-        s_phase++;
-        s_deadline += s_cfg[s_active].step_ms;
-        return;
-    }
-
-    /* Dwell after the last write elapsed: the sequence is latched. */
+    /* The whole sequence completed: the selection is now latched. */
     s_cached[s_active] = (int16_t)s_sel;
     s_busy             = false;
 
@@ -246,28 +229,13 @@ void Drv_AtuRelay_Tick(void) {
 }
 
 int Drv_AtuRelay_Init(void) {
-    /* 0x24 is the L/C expander; drv_pca9535 leaves it unconfigured. Force the
-     * output, polarity and configuration registers to zero (all pins outputs,
-     * no inversion). They are four register pairs, so each one is written
-     * separately: a multi-byte write only toggles inside the addressed pair. */
-    int rc = 0;
-
-    for (uint8_t reg = ATU_RELAY_REG_OUTPUT; reg <= 0x07u; ++reg) {
-        const uint8_t buf[2] = { reg, 0u };
-
-        rc = Bsp_I2c_WriteTimeout(BSP_I2C_BUS_1, ATU_RELAY_ADDR_LC, buf,
-                                  sizeof(buf), DRV_ATU_RELAY_XFER_TIMEOUT_MS);
-        if (rc != 0) {
-            LOG_WARN("init 0x%02X reg %u failed (%d)",
-                     (unsigned)ATU_RELAY_ADDR_LC, (unsigned)reg, rc);
-            break;
-        }
-    }
-
     for (size_t i = 0; i < sizeof(s_cached) / sizeof(s_cached[0]); ++i) {
         s_cached[i] = -1;
         s_want[i]   = -1;
     }
-    s_busy = false;
-    return rc;
+    s_busy        = false;
+    s_seq.active  = false;
+    s_seq.phase   = 0u;
+    s_seq.retry   = 0u;
+    return 0;
 }

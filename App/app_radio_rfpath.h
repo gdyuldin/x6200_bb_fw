@@ -12,15 +12,18 @@
  * BPF band code shares the same expander in bits [11:8]. The LPF (latching
  * relays) sits on the band-relay expander @0x21 in bits [15:6]. The expander
  * shadow is owned by Devices/drv_pca9535, so every setter is a masked
- * read-modify-write.
+ * read-modify-write. A failed static write is retried from the same task that
+ * runs the LPF sequence; the request is kept in the shadow until it lands.
  *
  * The band-voltage analog output (PA3 PWM) is a third band-driven actuator and
  * is set from the same SetFreq() call.
  *
  * SetFreq() writes the BPF synchronously and only updates the LPF target; the
  * non-blocking relay pulse sequence runs from App_RadioRfPath_Task() so the main
- * loop is never held. A fast VFO sweep collapses intermediate relays and plays
- * only the final sequence. Index/code helpers are pure and exported for tests.
+ * loop is never held. A failed LPF phase is retried without advancing, and the
+ * target is reported applied only after the whole sequence lands. A fast VFO
+ * sweep collapses intermediate relays and plays only the final sequence.
+ * Index/code helpers are pure and exported for tests.
  *
  * rfg is the host-facing RF gain 0..100; GainCode() maps it to the HMC472A code
  * the hardware expects (higher rfg = less attenuation; the exact formula is in
@@ -35,8 +38,10 @@
 
 int  App_RadioRfPath_Init(void);
 void App_RadioRfPath_SetFreq(uint32_t freq_hz);
-/* True when the LPF target would move for freq_hz; does not change the target.
- * Used to decide whether a TX branch change needs the FPGA mute. */
+/* True when the LPF is not settled at freq_hz: the target differs, a relay
+ * sequence is still running, or the last target has not been applied. Does not
+ * change the target. Used to decide whether a TX branch change needs the FPGA
+ * mute. */
 bool App_RadioRfPath_LpfWillChange(uint32_t freq_hz);
 void App_RadioRfPath_SetRfg(uint8_t rfg);
 void App_RadioRfPath_SetAtt(bool on);

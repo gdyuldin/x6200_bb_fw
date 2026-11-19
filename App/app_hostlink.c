@@ -453,6 +453,14 @@ static void cmd_sple_atue_trx(uint32_t value) {
                      SPLE_ATUE_TRX_CALTX | SPLE_ATUE_TRX_BIAS_DRIVE_OFF |
                      SPLE_ATUE_TRX_BIAS_FINAL_OFF | SPLE_ATUE_TRX_IQSWAP;
 
+    (void)tune_flag;
+    (void)rsvd_72;
+    (void)tune;
+    (void)pof;
+    (void)caltx;
+    (void)iqswap;
+    (void)known;
+
     App_RadioState_SetSplit(split);
     App_RadioState_SetSwrScan(swr_scan);
     App_RadioState_SetVoiceRec(voice_rec);

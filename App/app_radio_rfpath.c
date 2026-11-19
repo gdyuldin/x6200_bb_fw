@@ -12,8 +12,8 @@
  * BPF band code [11:8]. */
 #define APP_RADIO_RFPATH_BPF_MASK  0x0F00u
 
-/* LPF decode field in bits [15:6] of the band-relay expander; bits [5:0]
- * (tuner_on) are owned by the shadow and never touched here. */
+/* LPF decode field in bits [15:6] of the band-relay expander; the low bits
+ * belong to the ATU and are never touched here. */
 #define APP_RADIO_RFPATH_LPF_MASK  0xFFC0u
 /* Reset pulse before the new code: hold all six relay lines while releasing. */
 #define APP_RADIO_RFPATH_LPF_RESET 0x7FC0u
@@ -62,12 +62,13 @@ static const uint16_t s_band_volt_mv[APP_RADIO_RFPATH_BAND_VOLT_COUNT] = {
     1610u, 1840u, 2070u, 2300u, 2530u,
 };
 
-static int8_t  s_lpf_target  = -1;
-static int8_t  s_lpf_playing = -1;
-static int8_t  s_lpf_applied = -1;
-static uint8_t s_lpf_phase;
+static int8_t   s_lpf_target  = -1;
+static int8_t   s_lpf_playing = -1;
+static int8_t   s_lpf_applied = -1;
+static uint16_t s_lpf_values[4];
+static DrvPca9535Sequence s_lpf_seq;
 
-/* Applied RX front-end state, kept in sync with the last successful writes. */
+/* Requested RX front-end state; the driver retry converges the hardware to it. */
 static struct {
     bool    pre;
     bool    att;
@@ -143,29 +144,20 @@ uint8_t App_RadioRfPath_GainCode(uint8_t rfg) {
 }
 
 void App_RadioRfPath_SetPre(bool on) {
-    if (Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x4000u,
-                                on ? 0x4000u : 0u) != 0) {
-        LOG_WARN("preamp write failed");
-        return;
-    }
+    (void)Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x4000u,
+                                  on ? 0x4000u : 0u);
     s_rx_path.pre = on;
 }
 
 void App_RadioRfPath_SetAtt(bool on) {
-    if (Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x2000u,
-                                on ? 0x2000u : 0u) != 0) {
-        LOG_WARN("atten write failed");
-        return;
-    }
+    (void)Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x2000u,
+                                  on ? 0x2000u : 0u);
     s_rx_path.att = on;
 }
 
 void App_RadioRfPath_SetRfg(uint8_t rfg) {
-    if (Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x003Fu,
-                                App_RadioRfPath_GainCode(rfg)) != 0) {
-        LOG_WARN("rf gain write failed");
-        return;
-    }
+    (void)Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x003Fu,
+                                  App_RadioRfPath_GainCode(rfg));
     s_rx_path.gain_steps = rfg_gain_steps(rfg);
 }
 
@@ -182,54 +174,48 @@ float App_RadioRfPath_GetRxGainDb(void) {
 }
 
 /*
- * One relay step per tick; the four phases are reset pulse, release, new code,
- * release. phase 0 is idle and makes no transfer while target matches applied,
- * so a relay inside the current band is never actuated. s_lpf_playing latches
- * the target of the running sequence, so a target that moves mid-sequence is
- * picked up after the current sequence finishes rather than skipped.
+ * The LPF runs as a four-phase pulse sequence: reset, release, new code,
+ * release. The sequence runner owns the dwell and retries a failed phase
+ * without advancing, so a target that moves mid-sequence is picked up after
+ * the current sequence finishes and applied only when the whole sequence has
+ * been written. Static 0x20 writes are retried here as well.
  */
 static void App_RadioRfPath_Task(void) {
-    uint16_t value;
+    (void)Drv_Pca9535_Retry(DRV_PCA9535_ADDR_PREAMP);
 
-    if (s_lpf_phase == 0u) {
-        if (s_lpf_target < 0 || s_lpf_target == s_lpf_applied) {
+    if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
+        (void)Drv_Pca9535_SequenceTick(&s_lpf_seq);
+        if (Drv_Pca9535_SequenceBusy(&s_lpf_seq)) {
             return;
         }
-        s_lpf_playing = s_lpf_target;
-        value = APP_RADIO_RFPATH_LPF_RESET;
-    } else if (s_lpf_phase == 1u) {
-        value = 0u;
-    } else if (s_lpf_phase == 2u) {
-        value = App_RadioRfPath_LpfCode((uint8_t)s_lpf_playing);
-    } else {
-        value = 0u;
-    }
-
-    if (Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_BAND_RELAY,
-                                APP_RADIO_RFPATH_LPF_MASK, value) != 0) {
-        LOG_WARN("lpf write phase %u failed", (unsigned)s_lpf_phase);
-    }
-
-    if (s_lpf_phase == 3u) {
         s_lpf_applied = s_lpf_playing;
     }
-    s_lpf_phase = (uint8_t)((s_lpf_phase + 1u) & 0x3u);
+
+    if (s_lpf_target < 0 || s_lpf_target == s_lpf_applied) {
+        return;
+    }
+    s_lpf_playing   = s_lpf_target;
+    s_lpf_values[0] = APP_RADIO_RFPATH_LPF_RESET;
+    s_lpf_values[1] = 0u;
+    s_lpf_values[2] = App_RadioRfPath_LpfCode((uint8_t)s_lpf_playing);
+    s_lpf_values[3] = 0u;
+    (void)Drv_Pca9535_SequenceStart(&s_lpf_seq);
 }
 
 void App_RadioRfPath_SetFreq(uint32_t freq_hz) {
     uint8_t code = App_RadioRfPath_BpfIndex(freq_hz);
 
-    if (Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP,
-                                APP_RADIO_RFPATH_BPF_MASK,
-                                App_RadioRfPath_BpfCode(code)) != 0) {
-        LOG_WARN("bpf write failed");
-    }
+    (void)Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP,
+                                  APP_RADIO_RFPATH_BPF_MASK,
+                                  App_RadioRfPath_BpfCode(code));
     s_lpf_target = (int8_t)App_RadioRfPath_LpfIndex(freq_hz);
     Bsp_BandVolt_SetMillivolts(App_RadioRfPath_BandVoltMv(freq_hz));
 }
 
 bool App_RadioRfPath_LpfWillChange(uint32_t freq_hz) {
-    return s_lpf_target != (int8_t)App_RadioRfPath_LpfIndex(freq_hz);
+    return s_lpf_target != (int8_t)App_RadioRfPath_LpfIndex(freq_hz) ||
+           Drv_Pca9535_SequenceBusy(&s_lpf_seq) ||
+           s_lpf_applied != s_lpf_target;
 }
 
 int App_RadioRfPath_Init(void) {
@@ -239,7 +225,14 @@ int App_RadioRfPath_Init(void) {
     s_lpf_target  = -1;
     s_lpf_playing = -1;
     s_lpf_applied = -1;
-    s_lpf_phase   = 0u;
+    s_lpf_seq.addr7   = DRV_PCA9535_ADDR_BAND_RELAY;
+    s_lpf_seq.mask    = APP_RADIO_RFPATH_LPF_MASK;
+    s_lpf_seq.values  = s_lpf_values;
+    s_lpf_seq.count   = 4u;
+    s_lpf_seq.step_ms = BOARD_RF_RELAY_STEP_MS;
+    s_lpf_seq.phase   = 0u;
+    s_lpf_seq.retry   = 0u;
+    s_lpf_seq.active  = false;
 
     /* Force preamp/att/gain to their boot defaults in one masked write so a
      * zeroed shadow cannot be mistaken for "already applied". BPF and LPF are
@@ -247,13 +240,9 @@ int App_RadioRfPath_Init(void) {
      * configuration is accepted; s_lpf_target stays -1 so the relay task emits
      * no pulses. */
     rc = Drv_Pca9535_WriteMasked(DRV_PCA9535_ADDR_PREAMP, 0x603Fu, 0u);
-    if (rc != 0) {
-        LOG_WARN("init write failed (%d)", rc);
-    } else {
-        s_rx_path.pre        = false;
-        s_rx_path.att        = false;
-        s_rx_path.gain_steps = APP_RADIO_RFPATH_GAIN_MAX;
-    }
+    s_rx_path.pre        = false;
+    s_rx_path.att        = false;
+    s_rx_path.gain_steps = APP_RADIO_RFPATH_GAIN_MAX;
 
     /* Start the band-voltage PWM at its idle pulse; the first SetFreq sets the
      * level of the active band. */

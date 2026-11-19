@@ -15,7 +15,6 @@
 /* ADC DC-blocker cutoff, 1st-order Butterworth highpass. */
 #define BOARD_AUDIO_DC_BLOCKER_HZ    50u
 
-#define BOARD_BUTTONS_PERIOD_MS      20u
 #define BOARD_HOUSEKEEPING_PERIOD_MS 1000u
 
 /* Boot active frequency pushed to the FPGA and the RF filters. */
