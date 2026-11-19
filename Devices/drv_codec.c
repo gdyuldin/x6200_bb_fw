@@ -1,9 +1,11 @@
 #include "drv_codec.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#include "board_config.h"
 #include "bsp_gpio.h"
 #include "bsp_i2c_bus.h"
 #include "bsp_log.h"
@@ -71,10 +73,9 @@
 /*
  * ADC channel 1st-order IIR coefficients in buffer A. Q23 format:
  * H(z) = (N0 + N1*z^-1) / (2^23 - D1*z^-1), 24-bit two's complement, MSB
- * first in three consecutive registers. Butterworth 1st-order highpass,
- * fc = 50 Hz at BOARD_AUDIO_SAMPLE_RATE_HZ; regenerate with
- * scipy.signal.iirfilter(1, 50*2/48000, btype='highpass', ftype='butter').
- * The same coefficients go to both channels.
+ * first in three consecutive registers. The coefficients are computed from
+ * BOARD_AUDIO_DC_BLOCKER_HZ as a 1st-order Butterworth highpass. The same
+ * coefficients go to both channels.
  */
 #define AIC3204_PAGE_8              0x08u
 #define AIC3204_PAGE_9              0x09u
@@ -84,9 +85,6 @@
 #define AIC3204_P9_REG_ADC_IIR_N0_R 0x20u
 #define AIC3204_P9_REG_ADC_IIR_N1_R 0x24u
 #define AIC3204_P9_REG_ADC_IIR_D1_R 0x28u
-#define AIC3204_ADC_IIR_N0          0x7F951Eu
-#define AIC3204_ADC_IIR_N1          0x806AE2u
-#define AIC3204_ADC_IIR_D1          0x7F2A3Cu
 
 #define DRV_CODEC_DMA_BLOCKS        2u
 #define DRV_CODEC_DMA_WORDS         (DRV_CODEC_DMA_BLOCKS * DRV_CODEC_DMA_HALF_WORDS)
@@ -243,6 +241,27 @@ static int codec_apply_table(const DrvCodecRegWrite *seq, size_t n) {
     return 0;
 }
 
+static uint32_t codec_q23(double v) {
+    int32_t q = (int32_t)lrint(v * 8388608.0);
+
+    if (q > 0x7FFFFF) {
+        q = 0x7FFFFF;
+    } else if (q < -0x800000) {
+        q = -0x800000;
+    }
+    return (uint32_t)q & 0xFFFFFFu;
+}
+
+static void codec_adc_hpf_coeffs(uint16_t hz, uint32_t *n0, uint32_t *n1,
+                                 uint32_t *d1) {
+    double k = tan(M_PI * (double)hz / (double)BOARD_AUDIO_SAMPLE_RATE_HZ);
+    double a = 1.0 / (1.0 + k);
+
+    *n0 = codec_q23(a);
+    *n1 = codec_q23(-a);
+    *d1 = codec_q23((1.0 - k) * a);
+}
+
 /*
  * ADC 1st-order IIR coefficients, buffer A. The ADC must be powered down for
  * these writes to be accepted (SLAA557 5.4.4/5.5.3); this runs between the
@@ -250,24 +269,27 @@ static int codec_apply_table(const DrvCodecRegWrite *seq, size_t n) {
  * is the live buffer because adaptive mode is off (P8_R1 D2 = 0, default).
  */
 static int codec_setup_adc_dc_blocker(void) {
-    int rc;
+    uint32_t n0, n1, d1;
+    int      rc;
+
+    codec_adc_hpf_coeffs(BOARD_AUDIO_DC_BLOCKER_HZ, &n0, &n1, &d1);
 
     rc = codec_write_reg(AIC3204_REG_PAGE_SEL, AIC3204_PAGE_8);
     if (rc != 0) {
         LOG_DEBUG("dc blocker page 8 select failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_N0_L, AIC3204_ADC_IIR_N0);
+    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_N0_L, n0);
     if (rc != 0) {
         LOG_DEBUG("dc blocker left N0 failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_N1_L, AIC3204_ADC_IIR_N1);
+    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_N1_L, n1);
     if (rc != 0) {
         LOG_DEBUG("dc blocker left N1 failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_D1_L, AIC3204_ADC_IIR_D1);
+    rc = codec_write_coef24(AIC3204_P8_REG_ADC_IIR_D1_L, d1);
     if (rc != 0) {
         LOG_DEBUG("dc blocker left D1 failed (%d)", rc);
         return rc;
@@ -277,17 +299,17 @@ static int codec_setup_adc_dc_blocker(void) {
         LOG_DEBUG("dc blocker page 9 select failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_N0_R, AIC3204_ADC_IIR_N0);
+    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_N0_R, n0);
     if (rc != 0) {
         LOG_DEBUG("dc blocker right N0 failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_N1_R, AIC3204_ADC_IIR_N1);
+    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_N1_R, n1);
     if (rc != 0) {
         LOG_DEBUG("dc blocker right N1 failed (%d)", rc);
         return rc;
     }
-    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_D1_R, AIC3204_ADC_IIR_D1);
+    rc = codec_write_coef24(AIC3204_P9_REG_ADC_IIR_D1_R, d1);
     if (rc != 0) {
         LOG_DEBUG("dc blocker right D1 failed (%d)", rc);
     }
