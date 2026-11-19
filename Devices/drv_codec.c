@@ -125,31 +125,33 @@ _Static_assert(2u * sizeof(s_rx_dma) <= DRV_CODEC_DMA_POOL_BYTES,
 static const DrvCodecRegWrite s_init_seq_pre[] = {
     /* A - page 0: clocks and interface */
     { AIC3204_PAGE_0, AIC3204_REG_PAGE_SEL, AIC3204_PAGE_0 },
-    // PLL
-    { AIC3204_PAGE_0, 0x04u, 0x03u }, /* CODEC_CLKIN = PLL_CLK, PLL_CLKIN = MCLK */
-    { AIC3204_PAGE_0, 0x05u, 0x91u }, /* Turn on PLL, P=1, R=1 */
-    { AIC3204_PAGE_0, 0x06u, 0x07u }, /* J = 7 */
-    { AIC3204_PAGE_0, 0x07u, 0x00u }, /* D MSB */
-    { AIC3204_PAGE_0, 0x08u, 0x00u }, /* D LSB (D=0) */
+    /*
+     * Master clock is an exact integer multiple of fs, so the PLL is not
+     * needed: CODEC_CLKIN is taken straight from MCLK. The PLL only pays off
+     * when no suitable master clock is available; running from it otherwise
+     * costs power and adds jitter.
+     */
+    { AIC3204_PAGE_0, 0x04u, 0x00u }, /* CODEC_CLKIN = MCLK */
+    { AIC3204_PAGE_0, 0x05u, 0x11u }, /* PLL off, P=1, R=1 */
     // DAC
-    { AIC3204_PAGE_0, 0x0Bu, 0x82u }, /* NDAC = 2 */
-    { AIC3204_PAGE_0, 0x0Cu, 0x87u }, /* MDAC = 7 */
+    { AIC3204_PAGE_0, 0x0Bu, 0x81u }, /* NDAC = 1 */
+    { AIC3204_PAGE_0, 0x0Cu, 0x82u }, /* MDAC = 2 */
     { AIC3204_PAGE_0, 0x0Du, 0x00u }, /* DOSR MSB = 0 */
     { AIC3204_PAGE_0, 0x0Eu, 0x80u }, /* DOSR LSB = 128 */
     // ADC
-    { AIC3204_PAGE_0, 0x12u, 0x87u }, /* NADC = 7 */
+    { AIC3204_PAGE_0, 0x12u, 0x81u }, /* NADC = 1 */
     { AIC3204_PAGE_0, 0x13u, 0x82u }, /* MADC = 2 */
     { AIC3204_PAGE_0, 0x14u, 0x80u }, /* AOSR = 128 */
 
     { AIC3204_PAGE_0, 0x1Bu, 0x30u }, /* Audio Interface Setting 1 */
-    { AIC3204_PAGE_0, 0x3Cu, 0x19u }, /* DAC Signal Processing Block */
+    { AIC3204_PAGE_0, 0x3Cu, 0x01u }, /* DAC Signal Processing Block PRB_P1 */
     { AIC3204_PAGE_0, 0x3Du, 0x01u }, /* ADC Signal Processing Block */
     /* B - page 1: power */
     { AIC3204_PAGE_1, AIC3204_REG_PAGE_SEL, AIC3204_PAGE_1 },
     { AIC3204_PAGE_1, 0x01u, 0x08u }, /* Power Configuration */
     { AIC3204_PAGE_1, AIC3204_P1_REG_LDO_CTRL, 0x01u }, /* LDO Control */
     { AIC3204_PAGE_1, 0x0Au, 0x03u }, /* Common Mode Control */
-    { AIC3204_PAGE_1, 0x3Du, 0x00u }, /* ADC Power Tune */
+    { AIC3204_PAGE_1, 0x3Du, 0x64u }, /* ADC Power Tune PTM_R3 */
     { AIC3204_PAGE_1, 0x03u, 0x00u }, /* Playback Config 1 */
     { AIC3204_PAGE_1, 0x04u, 0x00u }, /* Playback Config 2 */
     { AIC3204_PAGE_1, 0x47u, 0x32u }, /* Analog Input Quick Charging */
