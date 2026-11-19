@@ -50,8 +50,8 @@ static float s_lpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
 static arm_biquad_casd_df1_inst_f32 s_hpf_inst;
 static float s_hpf_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
 static float s_hpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
-static uint32_t s_filter_low_hz  = 150u;
-static uint32_t s_filter_high_hz = 2850u;
+static uint32_t s_filter_low_hz  = 160u;
+static uint32_t s_filter_high_hz = 2900u;
 
 static SdrSoftClipperConfig s_clipper_voice_cfg;
 static SdrSoftClipperConfig s_clipper_am_cfg;
