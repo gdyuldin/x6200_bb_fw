@@ -28,7 +28,7 @@
 /* Cap on gate suppression so quiet passages are not pushed into silence. */
 #define SDR_COMPRESSOR_MAX_GATE_SUPPRESSION 40.0f
 
-#define SDR_COMPRESSOR_TH (-32.0f)
+#define SDR_COMPRESSOR_TH (-35.0f)
 #define SDR_COMPRESSOR_DEFAULT_RATIO 4.0f
 
 /* Soft-knee width around the threshold, in dB. */

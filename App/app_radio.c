@@ -273,7 +273,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
 
     switch (tx_in) {
     case APP_RADIO_TX_IN_MIC:
-        left_in_k = 20.0f * audio_in_q31_to_f;
+        left_in_k = 10.0f * audio_in_q31_to_f;
         break;
     case APP_RADIO_TX_IN_USB:
         left_in_k = audio_in_q31_to_f;
