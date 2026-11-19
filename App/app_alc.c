@@ -85,6 +85,13 @@
  * tail); dividing the detector floor by that near-zero prediction throws K up
  * by orders of magnitude. Cover the delay line plus the prediction average. */
 #define APP_ALC_K_SETTLE_BLOCKS 96u
+/* Output-stage settling window after entering TX: during this time the measured
+ * forward power is below the steady state, so a downward K update would learn
+ * an artificially low transfer and later release the gain too far. Only an
+ * upward K update (more attenuation) is applied inside the window. The value is
+ * measured on hardware; on the other bands the startup has no such droop and
+ * the gate is harmless. */
+#define APP_ALC_K_PA_SETTLE_MS 250u
 
 typedef enum {
     ALC_TUNE_NONE = 0,
@@ -130,6 +137,7 @@ static volatile float    s_k_est;
 static volatile float    s_k_inst;
 static volatile bool     s_k_valid;
 static uint32_t          s_k_settle;
+static float             s_k_pa_guard_s;
 static volatile float    s_p_pred;
 static volatile float    s_iq_pow_pk;
 static volatile float    s_fwd_pep_w;
@@ -293,6 +301,7 @@ void App_Alc_Init(void) {
     s_k_inst          = 0.0f;
     s_k_valid         = false;
     s_k_settle        = 0u;
+    s_k_pa_guard_s    = 0.0f;
     for (uint32_t idx = 0u; idx < APP_ALC_K_DELAY_BLOCKS; idx++) {
         s_pred_pow_dly[idx] = 0.0f;
     }
@@ -593,6 +602,7 @@ void App_Alc_NotifyTxStart(void) {
     s_tx_ramp_active = true;
     s_iq_pow_pk      = 0.0f;
     s_k_settle       = APP_ALC_K_SETTLE_BLOCKS;
+    s_k_pa_guard_s   = (float)APP_ALC_K_PA_SETTLE_MS * 0.001f;
     s_fast_hold           = 0u;
     s_swr_hold            = 0u;
     s_swr_attack_cooldown = 0u;
@@ -780,6 +790,15 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     dt             = count_f / (float)BOARD_AUDIO_SAMPLE_RATE_HZ;
     s_iq_pow_pk    = iq_pow_pk;
 
+    /* The PA settling window counts TX drive time: it freezes while the TX path
+     * is not publishing and is reset on each TX entry. */
+    if (s_k_pa_guard_s > 0.0f) {
+        s_k_pa_guard_s -= dt;
+        if (s_k_pa_guard_s < 0.0f) {
+            s_k_pa_guard_s = 0.0f;
+        }
+    }
+
     alpha = 1.0f - expf(-dt / BOARD_TX_AVG_TAU_S);
     s_iq_pow_avg += alpha * (iq_pow_avg_blk - s_iq_pow_avg);
 
@@ -812,23 +831,29 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
      * the commanded output (input level times setpoint) is above the detector
      * floor, so blocks with nothing measurable are skipped. A measured fwd below
      * the floor is clamped up to it: the true value is unknown but smaller, so
-     * the clamped ratio can only pull K down. */
+     * the clamped ratio can only pull K down. While the output stage is still
+     * settling the measured transfer is biased low, so only an upward update
+     * (more attenuation) is accepted then; a downward update waits for the
+     * window to pass. */
     expected_w = BOARD_TX_MAX_POWER_W * s_iq_pow_avg * k_mod * k_mod;
     if (s_k_settle != 0u) {
         s_k_settle--;
     }
     if (!s_tune.active && k_mod > 0.0f && expected_w > APP_ALC_K_MIN_FWD_W &&
         s_k_settle == 0u && pred_pow_dly > 0.0f) {
-        float fwd_use = (fwd < APP_ALC_K_MIN_FWD_W) ? APP_ALC_K_MIN_FWD_W : fwd;
-        float k_inst  = fwd_use / pred_pow_dly;
-        float alpha_k = 1.0f - expf(-dt / APP_ALC_K_TAU_S);
+        float fwd_use     = (fwd < APP_ALC_K_MIN_FWD_W) ? APP_ALC_K_MIN_FWD_W : fwd;
+        float k_inst      = fwd_use / pred_pow_dly;
+        float alpha_k     = 1.0f - expf(-dt / APP_ALC_K_TAU_S);
+        bool  pa_settling = s_k_pa_guard_s > 0.0f;
 
         s_k_inst = k_inst;
-        if (!s_k_valid) {
-            s_k_est   = k_inst;
-            s_k_valid = true;
-        } else {
-            s_k_est += alpha_k * (k_inst - s_k_est);
+        if (!pa_settling || k_inst >= s_k_est) {
+            if (!s_k_valid) {
+                s_k_est   = k_inst;
+                s_k_valid = true;
+            } else {
+                s_k_est += alpha_k * (k_inst - s_k_est);
+            }
         }
     }
 
