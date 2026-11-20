@@ -121,8 +121,10 @@ static bool charge_inhibit_now(void) {
 }
 
 /* Push the desired charge state to the charger; retried on every burst when the
- * write did not take. While charging is allowed the current write doubles as
- * the watchdog refresh. */
+ * write did not take. While charging the current and voltage writes double as
+ * the watchdog refresh. A long inhibit lets that watchdog lapse, which clears
+ * the charger's regulation envelope, so both are rewritten to bring a lapsed
+ * charger back up with a valid target instead of resuming at zero. */
 static void apply_charge(void) {
     if (!s_snap.adapter_present) {
         /* Charger is unpowered without the adapter; skip I2C writes and force
@@ -138,6 +140,7 @@ static void apply_charge(void) {
         return;
     }
     (void)Drv_Charger_SetChargeCurrent(charge_current_policy());
+    (void)Drv_Charger_SetChargeVoltage(DRV_CHARGER_CHG_VOLTAGE_MV);
     if (s_inhibit_written != APP_PROTECT_CHARGE_ALLOWED &&
         Drv_Charger_EnableCharge() == 0) {
         s_inhibit_written = APP_PROTECT_CHARGE_ALLOWED;
