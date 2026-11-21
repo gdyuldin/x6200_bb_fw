@@ -80,7 +80,7 @@
 #define BOARD_PA_BIAS_TEMP_REF_MC                   40000
 #define BOARD_PA_BIAS_TEMP_K_FINAL_TENTHS_MV_PER_C  20
 #define BOARD_PA_BIAS_TEMP_K_DRIVE_TENTHS_MV_PER_C  30
-#define BOARD_VEXT_LOW_MV                10000u
+#define BOARD_VEXT_LOW_MV                11000u
 #define BOARD_VEXT_LOW_RELEASE_MV        11500u
 
 /* Protection tick divider: run the ADC/I2C sample burst every N 10 ms ticks. */

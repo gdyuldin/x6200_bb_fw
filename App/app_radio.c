@@ -39,6 +39,7 @@
 #include "sdr_spectrum.h"
 #include "sdr_ssb.h"
 #include "sdr_tx.h"
+#include "sdr_two_tone.h"
 #include "sdr_wfm.h"
 
 #include "app_tx_monitor.h"
@@ -227,6 +228,7 @@ static void radio_tune_carrier_block(uint32_t n, float *i, float *q) {
 static AppRadioTxInput audio_tx_input_select(AppPttSource source, SdrModulation mode) {
     if (source == APP_PTT_SOURCE_ATU_TUNE ||
         source == APP_PTT_SOURCE_SWR_SCAN ||
+        source == APP_PTT_SOURCE_TWO_TONE ||
         mode == SDR_MOD_CW || mode == SDR_MOD_CWR) {
         return APP_RADIO_TX_IN_NONE;
     }
@@ -347,7 +349,15 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
          * audio monitor below stays silent.
          */
 
-        if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
+        if (s_tx_source == APP_PTT_SOURCE_TWO_TONE) {
+            /* Two-tone calibration: the generator feeds the publish path
+             * directly. The ALC bypass keeps the amplitude open-loop, so the
+             * published peak is exactly the commanded IQ amplitude. */
+            Sdr_TwoTone_Process(DRV_CODEC_BLOCK_FRAMES, s_tx_pub_f_i,
+                                s_tx_pub_f_q);
+            App_Radio_TxPublish(s_tx_pub_f_i, s_tx_pub_f_q,
+                                DRV_CODEC_BLOCK_FRAMES);
+        } else if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
             s_tx_source == APP_PTT_SOURCE_SWR_SCAN) {
             /* Tune carrier: no modulator, no monitor audio. The envelope
              * blank (App_Radio_SetTuneCarrier(false)) owns the relay-switch mute
@@ -656,6 +666,7 @@ int App_Radio_Init(void) {
     Sdr_Rx_Init();
     Sdr_Squelch_Init();
     Sdr_Tx_Init();
+    Sdr_TwoTone_Init();
     App_MicPre_Init();
 
     rc = Drv_Codec_Init();

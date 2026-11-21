@@ -93,6 +93,19 @@
  * the gate is harmless. */
 #define APP_ALC_K_PA_SETTLE_MS 250u
 
+/* Saturation-limit layer: caps the IQ peak fed to the FPGA so the PA stays out
+ * of compression. The per-band knee is measured at APP_ALC_SAT_V_REF_MV and
+ * shifted linearly with the supply; APP_ALC_SAT_MARGIN_DB allows a small
+ * overshoot past the measured knee before the limit bites. The slope is a fit
+ * over the measured 7.8..13.5 V range (the strict Vds-proportional law
+ * overestimates the input-drive shift). */
+#define APP_ALC_SAT_SLOPE_DB_PER_V 0.58f
+#define APP_ALC_SAT_V_REF_MV 11600u
+#define APP_ALC_SAT_MARGIN_DB 1.0f
+/* Supply assumed until the first App_Alc_NotifySupply: low, so the limit is
+ * strict from the first transmission. */
+#define APP_ALC_SAT_SUPPLY_DEFAULT_MV 7000u
+
 typedef enum {
     ALC_TUNE_NONE = 0,
     ALC_TUNE_ATU,
@@ -107,6 +120,13 @@ static int32_t           s_swr_clamp_q15;
 static int32_t           s_ext_alc_q15;
 static volatile float    s_k_mod;
 static volatile uint32_t s_gain_q15;
+
+/* Measurement bypass: unity output gain, no state updates (see App_Alc_SetBypass). */
+static volatile bool     s_bypass;
+
+/* Saturation limit: measured supply and the resulting gain ceiling. */
+static volatile uint32_t s_supply_mv;
+static volatile int32_t  s_sat_clamp_q15;
 
 static uint32_t s_fast_hold;
 static uint32_t s_swr_hold;
@@ -150,6 +170,18 @@ static float             s_pred_pow_dly[APP_ALC_K_DELAY_BLOCKS];
 static uint32_t          s_pred_pow_dly_pos;
 static volatile float    s_tx_ramp;
 static volatile bool     s_tx_ramp_active;
+
+/* Temporary diagnostic: per-scan applied-gain extremes accumulated in the ADC
+ * ISR and drained once per second by App_Alc_TakeGainStats(). Remove together
+ * with the debug log in app.housekeeping. */
+static volatile struct {
+    uint32_t gain_min;
+    uint32_t gain_max;
+    uint32_t gain_sum;
+    uint32_t gain_count;
+    uint32_t slow_min;
+    uint32_t slow_max;
+} s_gain_stat;
 
 static uint32_t isqrt_u32(uint32_t x) {
     uint32_t res = 0u;
@@ -197,6 +229,10 @@ static int32_t alc_total_gain(void) {
     int32_t gain;
     uint8_t layer;
 
+    if (s_bypass) {
+        return APP_ALC_Q15_ONE;
+    }
+
     gain  = APP_ALC_Q15_ONE;
     layer = APP_ALC_LAYER_NONE;
     /* All layers are absolute gain limits, not multipliers: they never stack.
@@ -226,6 +262,12 @@ static int32_t alc_total_gain(void) {
     if (!s_tune.active && s_ext_alc_q15 < gain) {
         gain  = s_ext_alc_q15;
         layer = APP_ALC_LAYER_EXT;
+    }
+    /* Saturation ceiling: caps the drive so the PA stays out of compression.
+     * Kept in every mode; it only bites near the measured knee. */
+    if (s_sat_clamp_q15 < gain) {
+        gain  = s_sat_clamp_q15;
+        layer = APP_ALC_LAYER_SAT;
     }
     s_active_layer = layer;
 
@@ -272,20 +314,21 @@ typedef struct {
     uint32_t freq_hz;
     float    level_db;
     float    power_corr_db;
+    float    sat_db;   /* saturation knee (dBFS) at APP_ALC_SAT_V_REF_MV */
 } AlcBandCal;
 
 static const AlcBandCal s_band_default[APP_ALC_BAND_COUNT] = {
-    {  1900000u, -15.5f, 0.14f },
-    {  3700000u, -20.5f, 0.14f },
-    {  5360000u, -20.0f, 0.19f },
-    {  7100000u, -19.5f, 0.23f },
-    { 10100000u, -18.0f, 0.26f },
-    { 14200000u, -18.0f, 0.23f },
-    { 18100000u, -19.0f, 0.27f },
-    { 21200000u, -19.0f, 0.35f },
-    { 24900000u, -16.0f, 0.45f },
-    { 28500000u, -12.0f, 0.63f },
-    { 51000000u, -12.0f, 1.14f },
+    {  1900000u, -15.5f, 0.14f, -20.0f },
+    {  3700000u, -20.5f, 0.14f, -19.6f },
+    {  5360000u, -20.0f, 0.19f, -19.4f },
+    {  7100000u, -19.5f, 0.23f, -16.2f },
+    { 10100000u, -18.0f, 0.26f, -14.4f },
+    { 14200000u, -18.0f, 0.23f, -15.8f },
+    { 18100000u, -19.0f, 0.27f, -19.2f },
+    { 21200000u, -19.0f, 0.35f, -17.4f },
+    { 24900000u, -16.0f, 0.45f, -18.8f },
+    { 28500000u, -6.0f, 0.63f, -17.8f },
+    { 51000000u, -6.0f, 1.14f, -10.2f },
 };
 
 static AlcBandCal s_band[APP_ALC_BAND_COUNT];
@@ -316,8 +359,17 @@ void App_Alc_Init(void) {
     s_gain_avg        = 1.0f;
     s_tx_ramp         = 1.0f;
     s_tx_ramp_active  = false;
+    s_gain_stat.gain_min   = UINT32_MAX;
+    s_gain_stat.gain_max   = 0u;
+    s_gain_stat.gain_sum   = 0u;
+    s_gain_stat.gain_count = 0u;
+    s_gain_stat.slow_min   = UINT32_MAX;
+    s_gain_stat.slow_max   = 0u;
     s_k_mod           = 0.0f;
     s_gain_q15        = 0u;
+    s_bypass          = false;
+    s_supply_mv       = APP_ALC_SAT_SUPPLY_DEFAULT_MV;
+    s_sat_clamp_q15   = APP_ALC_Q15_ONE;
     s_fast_hold           = 0u;
     s_swr_hold            = 0u;
     s_swr_attack_cooldown = 0u;
@@ -345,6 +397,10 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
     float    k_mod = 0.0f;
     uint32_t irq;
     int32_t  gain;
+
+    if (s_bypass) {
+        return;
+    }
 
     if (txpwr_w <= 0.0f) {
         txpwr_w = 0.0f;
@@ -470,6 +526,25 @@ void App_Alc_ResetSwrClamp(void) {
     Bsp_Irq_Restore(irq);
 }
 
+void App_Alc_SetBypass(bool on) {
+    uint32_t irq = Bsp_Irq_Save();
+
+    s_bypass = on;
+    if (on) {
+        s_gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
+        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+    } else {
+        /* Drop any attenuation a previous transmission left in the clamps so
+         * normal operation restarts from a clean state. */
+        s_g_fast_q15     = APP_ALC_Q15_ONE;
+        s_fast_clamp_q15 = APP_ALC_Q15_ONE;
+        s_swr_clamp_q15  = APP_ALC_Q15_ONE;
+        s_ext_alc_q15    = APP_ALC_Q15_ONE;
+        s_sat_clamp_q15  = APP_ALC_Q15_ONE;
+    }
+    Bsp_Irq_Restore(irq);
+}
+
 /* Pure function: safe to call outside the IRQ lock. A frequency above the last
  * boundary maps to the terminal band (51 MHz). */
 static uint8_t alc_band_from_freq(uint32_t freq_hz) {
@@ -517,6 +592,13 @@ void App_Alc_NotifyFrequency(uint32_t freq_hz) {
         s_gain_q15 = (uint32_t)gain;
         Drv_Fpga_SetTxGainQ15(gain);
     }
+    Bsp_Irq_Restore(irq);
+}
+
+void App_Alc_NotifySupply(uint16_t supply_mv) {
+    uint32_t irq = Bsp_Irq_Save();
+
+    s_supply_mv = supply_mv;
     Bsp_Irq_Restore(irq);
 }
 
@@ -592,6 +674,12 @@ void App_Alc_NotifyTxStart(void) {
     uint32_t irq;
 
     irq = Bsp_Irq_Save();
+    if (s_bypass) {
+        s_gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
+        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+        Bsp_Irq_Restore(irq);
+        return;
+    }
     /* Keep the learned transfer K, the slow gain and the input power average:
      * they are still valid, so the feed-forward limiter acts on the first block
      * and a CW/FM key-down starts at the configured level instead of unity. Only
@@ -620,6 +708,12 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
     uint32_t ext_raw;
     float    ext_corr;
     int32_t  gain;
+
+    if (s_bypass) {
+        s_gain_q15 = (uint32_t)APP_ALC_Q15_ONE;
+        Drv_Fpga_SetTxGainQ15(APP_ALC_Q15_ONE);
+        return;
+    }
 
     /* External ALC: turn the smoothed EXT ALC code into a power-backoff gain,
      * before the 0 W early return so the backoff keeps tracking while silent. A
@@ -743,6 +837,27 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
 
     gain       = alc_total_gain();
     s_gain_q15 = (uint32_t)gain;
+
+    if (!s_tx_ramp_active) {
+        uint32_t g    = (uint32_t)gain;
+        uint32_t slow = (uint32_t)s_g_slow_q15;
+
+        if (g < s_gain_stat.gain_min) {
+            s_gain_stat.gain_min = g;
+        }
+        if (g > s_gain_stat.gain_max) {
+            s_gain_stat.gain_max = g;
+        }
+        s_gain_stat.gain_sum += g;
+        s_gain_stat.gain_count++;
+        if (slow < s_gain_stat.slow_min) {
+            s_gain_stat.slow_min = slow;
+        }
+        if (slow > s_gain_stat.slow_max) {
+            s_gain_stat.slow_max = slow;
+        }
+    }
+
     Drv_Fpga_SetTxGainQ15(gain);
 }
 
@@ -765,6 +880,10 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     float    g_fast;
     float    p_pred;
     uint32_t idx;
+
+    if (s_bypass) {
+        return 1.0f;
+    }
 
     if (i == 0 || q == 0 || count == 0u) {
         return s_k_mod * s_level_scale;
@@ -894,6 +1013,32 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     s_g_slow_q15 = (int32_t)(g_slow * (float)APP_ALC_Q15_ONE + 0.5f);
     s_g_fast_q15 = (int32_t)(g_fast * (float)APP_ALC_Q15_ONE + 0.5f);
 
+    /* Saturation ceiling: gain that brings the predicted FPGA-input peak
+     * (iq_pow_pk scaled by the setpoint and the band level, times the total
+     * gain) down to the supply/band knee. Computed against the other layers'
+     * scale only: if this layer is the smallest, the peak equals the limit. */
+    {
+        float limit_db = (float)s_band[s_band_index].sat_db +
+            APP_ALC_SAT_SLOPE_DB_PER_V *
+            ((float)s_supply_mv * 0.001f -
+             (float)APP_ALC_SAT_V_REF_MV * 0.001f) +
+            APP_ALC_SAT_MARGIN_DB;
+        float limit     = Sdr_Db2Lin(limit_db);
+        float denom     = iq_pow_pk * k_mod * k_mod *
+                          s_level_scale * s_level_scale;
+        float g_sat     = 1.0f;
+
+        if (denom > 0.0f) {
+            g_sat = sqrtf((limit * limit) / denom);
+        }
+        if (!(g_sat > 0.0f)) {
+            g_sat = 0.0f;
+        } else if (g_sat > 1.0f) {
+            g_sat = 1.0f;
+        }
+        s_sat_clamp_q15 = (int32_t)(g_sat * (float)APP_ALC_Q15_ONE + 0.5f);
+    }
+
     /* Predict the PEP for this block before it leaves for the FPGA. K is slow,
      * iq_pow_pk is the instantaneous block peak power. */
     p_pred = 0.0f;
@@ -924,6 +1069,7 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->g_fast         = (float)s_g_fast_q15 / (float)APP_ALC_Q15_ONE;
     out->fast_clamp_q15 = s_fast_clamp_q15;
     out->swr_clamp_q15  = s_swr_clamp_q15;
+    out->sat_clamp_q15  = s_sat_clamp_q15;
     out->gain_q15       = (int32_t)s_gain_q15;
     out->iq_pow_pk      = s_iq_pow_pk;
     out->iq_pow_avg     = s_iq_pow_avg;
@@ -943,4 +1089,57 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
 
     /* log10f is not cheap: keep it outside the IRQ-locked section. */
     out->level = alc_level_from_gain((uint32_t)out->gain_q15);
+}
+
+void App_Alc_TakeGainStats(uint32_t *gain_min, uint32_t *gain_max,
+                           uint32_t *gain_mean, uint32_t *count,
+                           uint32_t *slow_min, uint32_t *slow_max) {
+    uint32_t irq;
+    uint32_t n;
+
+    irq = Bsp_Irq_SaveLow();
+    n   = s_gain_stat.gain_count;
+    if (n == 0u) {
+        if (gain_min != 0) {
+            *gain_min = 0u;
+        }
+        if (gain_max != 0) {
+            *gain_max = 0u;
+        }
+        if (gain_mean != 0) {
+            *gain_mean = 0u;
+        }
+        if (slow_min != 0) {
+            *slow_min = 0u;
+        }
+        if (slow_max != 0) {
+            *slow_max = 0u;
+        }
+    } else {
+        if (gain_min != 0) {
+            *gain_min = s_gain_stat.gain_min;
+        }
+        if (gain_max != 0) {
+            *gain_max = s_gain_stat.gain_max;
+        }
+        if (gain_mean != 0) {
+            *gain_mean = s_gain_stat.gain_sum / n;
+        }
+        if (slow_min != 0) {
+            *slow_min = s_gain_stat.slow_min;
+        }
+        if (slow_max != 0) {
+            *slow_max = s_gain_stat.slow_max;
+        }
+    }
+    if (count != 0) {
+        *count = n;
+    }
+    s_gain_stat.gain_min   = UINT32_MAX;
+    s_gain_stat.gain_max   = 0u;
+    s_gain_stat.gain_sum   = 0u;
+    s_gain_stat.gain_count = 0u;
+    s_gain_stat.slow_min   = UINT32_MAX;
+    s_gain_stat.slow_max   = 0u;
+    Bsp_Irq_RestoreLow(irq);
 }

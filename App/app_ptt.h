@@ -16,7 +16,8 @@ typedef enum {
     APP_PTT_SOURCE_CWKEY,
     APP_PTT_SOURCE_CALIB,
     APP_PTT_SOURCE_ATU_TUNE,
-    APP_PTT_SOURCE_SWR_SCAN
+    APP_PTT_SOURCE_SWR_SCAN,
+    APP_PTT_SOURCE_TWO_TONE
 } AppPttSource;
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct {
     bool calib;
     bool atu_tune;
     bool swr_scan;
+    bool two_tone;
     bool blocked; /* latch after a forced RX or a refused TX */
 } AppPttStatus;
 
@@ -51,6 +53,10 @@ void App_Ptt_SetAtuTune(bool on);
 /* SWR-scan TX request, driven by host `sple_atue_trx` bit 4. The radio keys an
  * unmodulated carrier at the scan power instead of the modulator. */
 void App_Ptt_SetSwrScan(bool on);
+
+/* Two-tone TX request, driven by the console IMD calibration mode. The radio
+ * keys the two-tone generator instead of the modulator. */
+void App_Ptt_SetTwoTone(bool on);
 
 /* True while the SWR-scan source owns TX and the host bit is still held. The
  * carrier and ALC tune mode are gated on this, not on the source latch alone.

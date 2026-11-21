@@ -3,6 +3,7 @@
 #include "app_alc.h"
 #include "app_atu.h"
 #include "app_nvram.h"
+#include "app_protect.h"
 #include "app_radio.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
@@ -30,7 +31,7 @@ static void set_blocked(bool on) {
 static bool any_source_active_locked(void) {
     return s_status.mtx || s_status.iptt || s_status.civptt || s_status.hptt ||
            s_status.cwkey || s_status.calib || s_status.atu_tune ||
-           s_status.swr_scan;
+           s_status.swr_scan || s_status.two_tone;
 }
 
 /* The host mtx flag keys TX only for non-CW modulations. In CW the host must
@@ -106,28 +107,42 @@ static void ptt_exti_cb(void *ctx) {
     App_Scheduler_Notify(APP_SCHED_EV_PTT);
 }
 
-/* ATU tune, SWR scan and calibration key the PA without the modulator, so they
- * are allowed in any modulation. Every other source needs a TX modulator. */
+/* ATU tune, SWR scan, calibration and the two-tone calibration key the PA
+ * without the modulator, so they are allowed in any modulation. Every other
+ * source needs a TX modulator. */
 static bool tx_mode_allowed(const AppPttStatus *st, bool scan_active) {
-    if (st->atu_tune || st->calib || scan_active) {
+    if (st->atu_tune || st->calib || st->two_tone || scan_active) {
         return true;
     }
     return Sdr_Tx_ModeSupported(App_RadioState_GetTxMode());
 }
 
 /* Split, RIT and XIT are already folded into GetTxFreq(). The SWR scan is an
- * antenna measurement over the whole 1.5..54 MHz range, so it bypasses the
- * NVRAM transmit ranges and keeps only the absolute upper limit. */
-static bool tx_freq_allowed(bool scan) {
+ * antenna measurement over the whole 1.5..54 MHz range, and the two-tone
+ * calibration is a bench tool with its own frequency control, so both bypass
+ * the NVRAM transmit ranges and keep only the absolute upper limit. */
+static bool tx_freq_allowed(bool wide) {
     uint32_t freq = App_RadioState_GetTxFreq();
 
     if (freq == 0u || freq > BOARD_TX_FREQ_MAX_HZ) {
         return false;
     }
-    if (scan) {
+    if (wide) {
         return true;
     }
     return App_Nvram_TxAllowed(freq);
+}
+
+/* The PA output stage must not be keyed from a sagging external supply: at low
+ * DC input the output devices latch into a high-current state that only a supply
+ * power cycle clears. Battery operation sits below the threshold by design and
+ * is unaffected, because the protect flag only arms while the adapter is
+ * present. */
+static bool tx_supply_allowed(void) {
+    AppProtectSnapshot p;
+
+    App_Protect_GetSnapshot(&p);
+    return (p.flags & APP_PROTECT_FLAG_DC_IN_LOW) == 0u;
 }
 
 static void app_ptt_evaluate(void) {
@@ -142,7 +157,8 @@ static void app_ptt_evaluate(void) {
     bool scan_request = scan_active && !App_Atu_IsTuning();
     bool request = (st.mtx && !modulation_is_cw(App_RadioState_GetTxMode())) ||
                    st.iptt || st.civptt || st.hptt || st.cwkey ||
-                   st.calib || st.atu_tune || scan_request;
+                   st.calib || st.atu_tune || st.two_tone || scan_request;
+    bool wide = scan_active || st.two_tone;
     AppRadioMode mode = App_Radio_GetRadioMode();
 
     if (!request) {
@@ -171,9 +187,12 @@ static void app_ptt_evaluate(void) {
             set_blocked(true);
             LOG_DEBUG("tx refused, mode %u has no modulator",
                       (unsigned)App_RadioState_GetTxMode());
-        } else if (!tx_freq_allowed(scan_active)) {
+        } else if (!tx_freq_allowed(wide)) {
             set_blocked(true);
             LOG_WARN("tx refused, frequency not allowed");
+        } else if (!tx_supply_allowed()) {
+            set_blocked(true);
+            LOG_WARN("tx refused, external supply too low");
         } else if (App_Radio_SetRadioMode(APP_RADIO_MODE_TX) != 0) {
             set_blocked(true);
             LOG_WARN("tx refused, latched until sources release");
@@ -239,6 +258,10 @@ void App_Ptt_SetSwrScan(bool on) {
     update_scan_output();
 }
 
+void App_Ptt_SetTwoTone(bool on) {
+    set_host_flag(&s_status.two_tone, on, APP_PTT_SOURCE_TWO_TONE);
+}
+
 bool App_Ptt_IsSwrScanActive(void) {
     return s_swr_scan_out;
 }
@@ -260,7 +283,8 @@ AppPttSource App_Ptt_GetSource(void) {
 void App_Ptt_ForceRx(void) {
     uint32_t key = Bsp_Irq_SaveLow();
     if (s_status.mtx || s_status.iptt || s_status.civptt || s_status.hptt ||
-        s_status.calib || s_status.atu_tune || s_status.swr_scan) {
+        s_status.calib || s_status.atu_tune || s_status.swr_scan ||
+        s_status.two_tone) {
         s_status.blocked = true;
     }
     Bsp_Irq_RestoreLow(key);

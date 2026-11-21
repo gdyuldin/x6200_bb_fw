@@ -22,6 +22,7 @@ target_sources(App PRIVATE
     sdr_soft_clipper.c
     sdr_notch.c
     sdr_nb.c
+    sdr_two_tone.c
 )
 
 target_include_directories(App PUBLIC

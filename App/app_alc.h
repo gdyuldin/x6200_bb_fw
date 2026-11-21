@@ -39,6 +39,7 @@
 #define APP_ALC_LAYER_FAST_CLAMP 3u
 #define APP_ALC_LAYER_SWR_CLAMP  4u
 #define APP_ALC_LAYER_EXT        5u
+#define APP_ALC_LAYER_SAT        6u
 
 /* SWR-scan carrier setpoint. This is the ALC target, not a calibrated watt:
  * the tune branch holds forward power near it while the GUI sweeps the VFO. */
@@ -51,6 +52,7 @@ typedef struct {
     float    g_fast;
     int32_t  fast_clamp_q15;
     int32_t  swr_clamp_q15;
+    int32_t  sat_clamp_q15;
     int32_t  gain_q15;
     uint8_t  level;
     float    iq_pow_pk;
@@ -96,9 +98,27 @@ void    App_Alc_SetSwrScanActive(bool active);
  * have been wound down against the old mismatched load and would otherwise
  * recover at its slow release rate on the next transmission. */
 void    App_Alc_ResetSwrClamp(void);
+
+/*
+ * Measurement bypass. While active the published IQ reaches the FPGA unscaled
+ * (GetOutputScale returns unity), the FPGA gain is forced to unity, and the ALC
+ * state (K, g_slow/g_fast, the protection clamps) is left untouched. Used by the
+ * two-tone saturation calibration, which needs a known open-loop amplitude: the
+ * commanded IQ amplitude is then exactly the peak fed to the FPGA. On release
+ * the absolute clamps are reset to unity so a stale attenuation from a previous
+ * transmission does not carry over.
+ */
+void    App_Alc_SetBypass(bool on);
 /* Report the TX-branch frequency: on a band change the per-band level offset is
  * selected (the transfer K is band-independent and kept). */
 void    App_Alc_NotifyFrequency(uint32_t freq_hz);
+/*
+ * Report the supply voltage (max of battery and external, mV) that selects the
+ * saturation-limit threshold together with the band. Main-loop context; the
+ * value is read by the ALC in the DAC/DMA ISR. Until the first report a
+ * conservative low default is assumed.
+ */
+void    App_Alc_NotifySupply(uint16_t supply_mv);
 /* Nudge the active band's calibrated level by delta_db (clamped to
  * APP_ALC_LEVEL_DB_MIN..MAX), apply it and return the new value; delta_db == 0
  * just reads the current value. Main-loop/console context, not ISR. */
@@ -132,3 +152,13 @@ float   App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count);
 uint8_t App_Alc_GetLevel(void);
 /* Copy the internal state under an IRQ lock for diagnostics. */
 void    App_Alc_GetSnapshot(AppAlcSnapshot *out);
+/*
+ * Temporary debug hook: read and reset the per-scan applied-gain statistics
+ * accumulated in the ADC ISR while TX is active. Returns the min/max/mean of the
+ * total Q15 gain and the min/max of the slow trim (g_slow), plus the number of
+ * samples in the window. mean is 0 when count is 0. Main-loop context; the
+ * read-and-reset is atomic against the ADC ISR.
+ */
+void    App_Alc_TakeGainStats(uint32_t *gain_min, uint32_t *gain_max,
+                              uint32_t *gain_mean, uint32_t *count,
+                              uint32_t *slow_min, uint32_t *slow_max);

@@ -51,6 +51,15 @@ else()
     set(APP_CONSOLE_ENABLE OFF)
 endif()
 
+# Two-tone IMD saturation calibration console mode (bench debug). Off by default
+# in every build type; enable explicitly with -DAPP_IMD_ENABLE=ON.
+option(APP_IMD_ENABLE "Two-tone IMD saturation calibration console mode" OFF)
+if(APP_IMD_ENABLE)
+    add_compile_definitions(APP_IMD_ENABLE=1)
+else()
+    add_compile_definitions(APP_IMD_ENABLE=0)
+endif()
+
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 

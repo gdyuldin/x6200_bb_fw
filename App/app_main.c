@@ -98,6 +98,11 @@ static void app_init(void) {
     if (rc == 0) {
         rc = App_CalComp_Init();
     }
+#if APP_IMD_ENABLE
+    if (rc == 0) {
+        rc = App_CalImd_Init();
+    }
+#endif
     App_Prof_Init();
     App_Console_Init();
 #endif
