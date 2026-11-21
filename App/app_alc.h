@@ -39,7 +39,6 @@
 #define APP_ALC_LAYER_FAST_CLAMP 3u
 #define APP_ALC_LAYER_SWR_CLAMP  4u
 #define APP_ALC_LAYER_EXT        5u
-#define APP_ALC_LAYER_SAT        6u
 
 /* SWR-scan carrier setpoint. This is the ALC target, not a calibrated watt:
  * the tune branch holds forward power near it while the GUI sweeps the VFO. */
@@ -52,7 +51,6 @@ typedef struct {
     float    g_fast;
     int32_t  fast_clamp_q15;
     int32_t  swr_clamp_q15;
-    int32_t  sat_clamp_q15;
     int32_t  gain_q15;
     uint8_t  level;
     float    iq_pow_pk;
@@ -112,13 +110,6 @@ void    App_Alc_SetBypass(bool on);
 /* Report the TX-branch frequency: on a band change the per-band level offset is
  * selected (the transfer K is band-independent and kept). */
 void    App_Alc_NotifyFrequency(uint32_t freq_hz);
-/*
- * Report the supply voltage (max of battery and external, mV) that selects the
- * saturation-limit threshold together with the band. Main-loop context; the
- * value is read by the ALC in the DAC/DMA ISR. Until the first report a
- * conservative low default is assumed.
- */
-void    App_Alc_NotifySupply(uint16_t supply_mv);
 /* Nudge the active band's calibrated level by delta_db (clamped to
  * APP_ALC_LEVEL_DB_MIN..MAX), apply it and return the new value; delta_db == 0
  * just reads the current value. Main-loop/console context, not ISR. */

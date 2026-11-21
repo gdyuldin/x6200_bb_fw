@@ -4,7 +4,6 @@
 #include <stdint.h>
 
 #include "app_alc.h"
-#include "app_protect.h"
 #include "app_radio.h"
 #include "app_scheduler.h"
 #include "board_config.h"
@@ -79,17 +78,6 @@ static void housekeeping_1s(void) {
      * it here at most once per second. */
     App_Radio_LogTxDrops();
     tx_gain_stats_1s();
-
-    /* Supply for the ALC saturation limit: the higher of battery and external,
-     * as the PA sees it. */
-    {
-        AppProtectSnapshot p;
-
-        App_Protect_GetSnapshot(&p);
-        App_Alc_NotifySupply((uint16_t)((p.gauge.batt_mv > p.vext_mv)
-                                        ? p.gauge.batt_mv
-                                        : p.vext_mv));
-    }
 }
 
 int App_Housekeeping_Init(void) {

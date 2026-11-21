@@ -3,7 +3,6 @@
 #include "app_alc.h"
 #include "app_atu.h"
 #include "app_nvram.h"
-#include "app_protect.h"
 #include "app_radio.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
@@ -133,18 +132,6 @@ static bool tx_freq_allowed(bool wide) {
     return App_Nvram_TxAllowed(freq);
 }
 
-/* The PA output stage must not be keyed from a sagging external supply: at low
- * DC input the output devices latch into a high-current state that only a supply
- * power cycle clears. Battery operation sits below the threshold by design and
- * is unaffected, because the protect flag only arms while the adapter is
- * present. */
-static bool tx_supply_allowed(void) {
-    AppProtectSnapshot p;
-
-    App_Protect_GetSnapshot(&p);
-    return (p.flags & APP_PROTECT_FLAG_DC_IN_LOW) == 0u;
-}
-
 static void app_ptt_evaluate(void) {
     AppPttStatus st;
     uint32_t key = Bsp_Irq_SaveLow();
@@ -190,9 +177,6 @@ static void app_ptt_evaluate(void) {
         } else if (!tx_freq_allowed(wide)) {
             set_blocked(true);
             LOG_WARN("tx refused, frequency not allowed");
-        } else if (!tx_supply_allowed()) {
-            set_blocked(true);
-            LOG_WARN("tx refused, external supply too low");
         } else if (App_Radio_SetRadioMode(APP_RADIO_MODE_TX) != 0) {
             set_blocked(true);
             LOG_WARN("tx refused, latched until sources release");
