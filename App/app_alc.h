@@ -26,11 +26,14 @@
  * key-down and a temporary 0 W setpoint, so a CW/FM transmission starts at the
  * configured level instead of open-loop. K is also kept across a band change
  * (only the level offset is band-dependent); it starts from a conservative seed
- * (APP_ALC_K_SEED) until the first measurement, and its update uses one time
- * constant in both directions and is gated on the commanded output, with the
- * measured fwd clamped up to the detector floor so a suppressed output can pull
- * K down without over-correcting.
+ * (APP_ALC_K_SEED) until the first measurement. Its update integrates only the
+ * blocks whose measured forward power clears the detector floor, weighted by
+ * the applied drive, over a fixed window; K_est moves toward the completed
+ * window estimate. Blocks below the floor do not move K at all.
  */
+
+/* Number of per-band TX calibration slots. */
+#define APP_ALC_BAND_COUNT 11u
 
 /* Layer that produced the last total gain, for `AppAlcSnapshot.active_layer`. */
 #define APP_ALC_LAYER_NONE       0u
@@ -59,6 +62,8 @@ typedef struct {
     float    fwd_avg_w;
     float    k_est;
     float    k_inst;
+    float    k_win;
+    uint32_t k_win_blocks;
     bool     k_valid;
     float    p_pred;
     float    tx_ramp;
@@ -118,23 +123,6 @@ float   App_Alc_AdjustLevelDb(float delta_db);
  * context, not ISR. */
 float   App_Alc_ResetLevelDb(void);
 
-/*
- * Per-band measured-power correction. The coupler/detector response droops with
- * frequency, so the raw detector reading under-reports the true power on the
- * high bands. The factor scales the measured forward and reflected power back
- * (identical tandem-match arms assumed). It is selected by TX frequency together
- * with the level offset.
- */
-/* Linear power multiplier for the current band; 1.0 before the first frequency
- * report. ISR-safe (plain read of the applied factor). */
-float   App_Alc_GetPowerCorr(void);
-/* Nudge the active band's correction by delta_db (clamped to
- * APP_ALC_POWER_CORR_DB_MIN..MAX), apply it and return the new value; delta_db
- * == 0 just reads the current value. Main-loop/console context, not ISR. */
-float   App_Alc_AdjustPowerCorrDb(float delta_db);
-/* Restore the active band's factory correction and return it. Main-loop/console
- * context, not ISR. */
-float   App_Alc_ResetPowerCorrDb(void);
 /* Compute block IQ stats, update K/feed-forward, and return the output scale
  * (k_mod times the current band's level offset). Called from
  * App_Radio_TxPublish() in the I2S DMA ISR, before the samples are staged. */

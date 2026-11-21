@@ -60,18 +60,18 @@ them to NVRAM.
 
 | Key | Action |
 |---|---|
-| `+` / `-` | Change the band level by 0.5 dB |
+| `+` / `-` | Change the band level by 0.1 dB |
 | `0` | Restore the factory level for the current band |
-| `>` / `<` | Change the measured-power correction by 0.5 dB |
-| `=` | Restore the factory power correction for the current band |
+| `>` / `<` | Change the meter correction by 0.1 dB |
+| `=` | Restore the factory meter correction for the current band |
 | `p` | Print the current status |
 | `q` | Leave the mode |
 
 While transmitting, the mode prints the level, the learned transfer and slow
 gain, the measured forward power, the setpoint and the PA temperature once per
-second. The level adjusts the per-band drive; the power correction compensates
-the frequency response of the coupler/detector so the displayed power matches the
-true power on the higher bands.
+second. The level adjusts the per-band drive; the meter correction compensates
+the frequency response of the tandem-match detector so the displayed power
+matches the true power on the higher bands.
 
 ## Microphone audio compressor mode (`c`)
 
@@ -97,6 +97,6 @@ second. `p` prints the current window, `r` resets it and `q` leaves the mode.
 - Calibration transmissions key the PA. Always use a dummy load or a suitable
   antenna, and mind RF exposure.
 - Bias and level changes are held in RAM until saved. Only the bias mode has its
-  own save key (`s`); the ALC level and power correction stay in RAM and are
+  own save key (`s`); the ALC level and meter correction stay in RAM and are
   persisted through the host's calibration save path.
 - Saving writes to the board EEPROM. Do not power off in the middle of a save.

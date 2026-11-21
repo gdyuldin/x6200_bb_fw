@@ -28,6 +28,23 @@ typedef struct {
 /* Zero state, precompute EMA coefficients, register the ADC scan hook. */
 void App_TxMonitor_Init(void);
 
+/*
+ * Per-band meter correction. The tandem-match detector response droops with
+ * frequency, so the raw reading under-reports the true power on the high bands.
+ * The factor scales the measured forward and reflected power back (identical
+ * arms assumed). It is 1.0 before the first band is selected.
+ */
+/* Select the active correction slot for a TX calibration band. Out-of-range
+ * indexes are ignored. */
+void  App_TxMonitor_NotifyBand(uint8_t band);
+/* Nudge the active band's correction by delta_db (clamped to the factory
+ * window), apply it and return the new value; delta_db == 0 just reads the
+ * current value. Main-loop/console context, not ISR. */
+float App_TxMonitor_AdjustMeterCorrDb(float delta_db);
+/* Restore the active band's factory correction and return it. Main-loop/console
+ * context, not ISR. */
+float App_TxMonitor_ResetMeterCorrDb(void);
+
 /* Copy the latest computed values under an IRQ lock. */
 void App_TxMonitor_GetSnapshot(AppTxMonitorSnapshot *out);
 

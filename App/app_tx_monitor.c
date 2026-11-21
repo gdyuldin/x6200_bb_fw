@@ -10,6 +10,7 @@
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "drv_adc_mon.h"
+#include "sdr_common.h"
 
 /*
  * One ADC scan is ~156 us. The power branch models a 50 V detector feeding a
@@ -40,6 +41,33 @@
 #define APP_TX_MON_DET_HI_OFF   1.70116705f
 #define APP_TX_MON_DET_LO_SLOPE 0.01189116f
 #define APP_TX_MON_DET_LO_OFF   1.00247660f
+
+/* Clamp window for the per-band meter correction (dB). Positive scales the
+ * reading up: the tandem-match detector under-reads with frequency. */
+#define APP_TX_MON_METER_CORR_DB_MIN (0.0f)
+#define APP_TX_MON_METER_CORR_DB_MAX (6.0f)
+
+/* Factory meter correction per TX calibration band, in the same order. */
+static const float s_meter_corr_default[APP_ALC_BAND_COUNT] = {
+    0.44f, // 160m
+    0.34f, // 80m
+    0.39f, // 60m
+    0.43f, // 40m
+    0.46f, // 30m
+    0.43f, // 20m
+    0.57f, // 17m
+    0.75f, // 15m
+    0.95f, // 12m
+    1.23f, // 10m
+    2.54f, // 6m
+};
+
+static struct {
+    float   db[APP_ALC_BAND_COUNT];
+    float   scale;
+    uint8_t band;
+    bool    band_valid;
+} s_meter = { .scale = 1.0f };
 
 static float s_alpha_p;
 static float s_alpha_pep;
@@ -127,7 +155,7 @@ static void tx_scan(const volatile uint16_t *raw, size_t count) {
     uint16_t raw_ext;
     float    fwd_v;
     float    ref_v;
-    float    corr;
+    float    meter_corr;
     float    s;
     float    d;
     bool     power_present;
@@ -166,13 +194,13 @@ static void tx_scan(const volatile uint16_t *raw, size_t count) {
         }
     }
 
-    /* The coupler and detector under-read with frequency; restore both the
-     * forward and reflected power with the current band's factor. The raw
-     * voltages stay unscaled: SWR and the ATU window are ratios, where the
+    /* The tandem-match detector under-reads with frequency; restore both the
+     * forward and reflected power with the current band's meter correction. The
+     * raw voltages stay unscaled: SWR and the ATU window are ratios, where the
      * factor cancels. */
-    corr = App_Alc_GetPowerCorr();
-    s_fwd_power_inst = fwd_v * fwd_v / APP_TX_MON_LOAD_OHM * corr;
-    s_ref_power = ref_v * ref_v / APP_TX_MON_LOAD_OHM * corr;
+    meter_corr = s_meter.scale;
+    s_fwd_power_inst = fwd_v * fwd_v / APP_TX_MON_LOAD_OHM * meter_corr;
+    s_ref_power = ref_v * ref_v / APP_TX_MON_LOAD_OHM * meter_corr;
     if (s_fwd_power_inst > s_fwd_power_peak) {
         s_fwd_power_peak = s_fwd_power_inst;
     } else {
@@ -281,7 +309,67 @@ void App_TxMonitor_Init(void) {
     s_atu.fresh        = false;
     s_atu.gamma        = 0.0f;
 
+    for (uint32_t idx = 0u; idx < APP_ALC_BAND_COUNT; idx++) {
+        s_meter.db[idx] = s_meter_corr_default[idx];
+    }
+    s_meter.scale = s_meter.band_valid ? Sdr_Db2Lin(s_meter.db[s_meter.band])
+                                       : 1.0f;
+
     (void)Drv_AdcMon_SetScanCallback(tx_scan);
+}
+
+void App_TxMonitor_NotifyBand(uint8_t band) {
+    uint32_t irq = Bsp_Irq_SaveLow();
+
+    if (band < APP_ALC_BAND_COUNT) {
+        s_meter.band       = band;
+        s_meter.band_valid = true;
+        s_meter.scale      = Sdr_Db2Lin(s_meter.db[band]);
+    }
+    Bsp_Irq_RestoreLow(irq);
+}
+
+float App_TxMonitor_AdjustMeterCorrDb(float delta_db) {
+    uint32_t irq;
+    uint8_t  band;
+    float    db;
+
+    irq  = Bsp_Irq_SaveLow();
+    band = s_meter.band;
+    if (!s_meter.band_valid) {
+        Bsp_Irq_RestoreLow(irq);
+        return 0.0f;
+    }
+    db = s_meter.db[band] + delta_db;
+    if (db < APP_TX_MON_METER_CORR_DB_MIN) {
+        db = APP_TX_MON_METER_CORR_DB_MIN;
+    } else if (db > APP_TX_MON_METER_CORR_DB_MAX) {
+        db = APP_TX_MON_METER_CORR_DB_MAX;
+    }
+    s_meter.db[band]  = db;
+    s_meter.scale     = Sdr_Db2Lin(db);
+    Bsp_Irq_RestoreLow(irq);
+
+    return db;
+}
+
+float App_TxMonitor_ResetMeterCorrDb(void) {
+    uint32_t irq;
+    uint8_t  band;
+    float    db;
+
+    irq  = Bsp_Irq_SaveLow();
+    band = s_meter.band;
+    if (!s_meter.band_valid) {
+        Bsp_Irq_RestoreLow(irq);
+        return 0.0f;
+    }
+    db = s_meter_corr_default[band];
+    s_meter.db[band] = db;
+    s_meter.scale    = Sdr_Db2Lin(db);
+    Bsp_Irq_RestoreLow(irq);
+
+    return db;
 }
 
 void App_TxMonitor_GetSnapshot(AppTxMonitorSnapshot *out) {

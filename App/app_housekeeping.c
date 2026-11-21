@@ -60,24 +60,12 @@ static void fpga_validation_1s(void) {
     s_otr_seen = otr;
 }
 
-static void tx_gain_stats_1s(void) {
-    // uint32_t gmin, gmax, gmean, n, smin, smax;
-
-    // App_Alc_TakeGainStats(&gmin, &gmax, &gmean, &n, &smin, &smax);
-    // if (n != 0u) {
-    //     LOG_INFO("tx gain q15 %u..%u mean %u, gslow %u..%u n %u",
-    //              (unsigned)gmin, (unsigned)gmax, (unsigned)gmean,
-    //              (unsigned)smin, (unsigned)smax, (unsigned)n);
-    // }
-}
-
 static void housekeeping_1s(void) {
     Bsp_Iwdg_Kick();
     fpga_validation_1s();
     /* TX staging overflow is accumulated in the I2S DMA ISR; report and reset
      * it here at most once per second. */
     App_Radio_LogTxDrops();
-    tx_gain_stats_1s();
 }
 
 int App_Housekeeping_Init(void) {

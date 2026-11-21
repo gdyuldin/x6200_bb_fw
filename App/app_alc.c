@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "app_atu.h"
+#include "app_tx_monitor.h"
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
@@ -43,29 +44,27 @@
 #define APP_ALC_EXT_RAW_MIN  ((160u * 4096u) / DRV_ADC_MON_VREF_MV)
 
 /* Feed-forward transfer estimate and TX soft-start. */
-/* Smoothing time constant of the transfer K estimate, both directions. */
-#define APP_ALC_K_TAU_S 0.1f
+/* Length of the energy-weighting window for K, in DSP blocks (nominal block
+ * rate 750 Hz at 48 kHz / 64 samples). */
+#define APP_ALC_K_WINDOW_BLOCKS 375u
+/* Fraction of the completed window estimate that K_est moves by. */
+#define APP_ALC_K_WINDOW_BLEND 0.5f
 /* Conservative starting transfer estimate. The per-band level calibration makes
  * the real transfer settle at BOARD_TX_MAX_POWER_W, so the seed is that value
  * times a small margin: a higher K means more attenuation, so the first blocks
  * are already safe instead of open-loop. */
 #define APP_ALC_K_SEED_RATIO 1.2f
 #define APP_ALC_K_SEED (BOARD_TX_MAX_POWER_W * APP_ALC_K_SEED_RATIO)
-#define APP_ALC_BAND_COUNT   11u
+
 /* Clamp window for the per-band level calibration (dBFS). Guards against a held
  * console key overdriving the PA. */
 #define APP_ALC_LEVEL_DB_MIN (-40.0f)
 #define APP_ALC_LEVEL_DB_MAX (0.0f)
-/* Clamp window for the per-band measured-power correction (dB). Positive scales
- * the reading up: the coupler/detector under-reads with frequency. */
-#define APP_ALC_POWER_CORR_DB_MIN (0.0f)
-#define APP_ALC_POWER_CORR_DB_MAX (6.0f)
 /* Forward-power floor of the detector's low-count region (dead zone 0.03 W,
- * calibration knee ~0.24 W). A K update is taken only when the commanded output
- * (input level times setpoint) is above it, and a measured fwd below it is
- * clamped up to it: the true value is unknown but smaller, so the clamped ratio
- * can only pull K down and the estimate converges once the output is
- * measurable. */
+ * calibration knee ~0.24 W). Only blocks with a measured fwd at or above it are
+ * trustworthy: below it the true output is unknown and smaller, so such blocks
+ * are excluded from the K window rather than clamped. The value sits just above
+ * the knee; do not lower it into the nonlinear region. */
 #define APP_ALC_K_MIN_FWD_W 0.3f
 /* Input mean power below which the feed-forward model is not applied; equals the
  * old amplitude floor (0.17825) squared. */
@@ -86,11 +85,11 @@
  * by orders of magnitude. Cover the delay line plus the prediction average. */
 #define APP_ALC_K_SETTLE_BLOCKS 96u
 /* Output-stage settling window after entering TX: during this time the measured
- * forward power is below the steady state, so a downward K update would learn
- * an artificially low transfer and later release the gain too far. Only an
- * upward K update (more attenuation) is applied inside the window. The value is
- * measured on hardware; on the other bands the startup has no such droop and
- * the gate is harmless. */
+ * forward power is below the steady state, so a measurement would learn an
+ * artificially low transfer. The K window starts accumulating only after this
+ * window and the prediction delay line have filled. The value is measured on
+ * hardware; on the other bands the startup has no such droop and waiting is
+ * harmless. */
 #define APP_ALC_K_PA_SETTLE_MS 250u
 
 typedef enum {
@@ -134,13 +133,20 @@ static struct {
 static uint8_t s_band_index;
 static bool    s_band_valid;
 static float   s_level_scale = 1.0f;
-static float   s_power_corr = 1.0f;
 
 static volatile float    s_k_est;
 static volatile float    s_k_inst;
 static volatile bool     s_k_valid;
 static uint32_t          s_k_settle;
 static float             s_k_pa_guard_s;
+/* Energy-weighted K window: sums of measured fwd and delayed prediction over the
+ * trustworthy blocks of the current window. Filled in the I2S DMA ISR; reset
+ * from the transition points under the IRQ lock that already covers them. */
+static struct {
+    float    num;
+    float    den;
+    uint32_t count;
+} s_k_win;
 static volatile float    s_p_pred;
 static volatile float    s_iq_pow_pk;
 static volatile float    s_fwd_pep_w;
@@ -275,39 +281,44 @@ static uint8_t alc_level_from_gain(uint32_t gain_q15) {
     return (uint8_t)(level + 0.5f);
 }
 
-/* Per-band TX calibration: the amateur-band reference frequency, the drive
- * level offset in dBFS and the measured-power correction in dB. The band is
- * selected by the real TX frequency (not the BPF index: several bands share one
- * BPF filter), with boundaries at the arithmetic mean of adjacent frequencies.
- * The level is calibrated so the input-to-output transfer settles at
- * BOARD_TX_MAX_POWER_W on every band (which makes K band-independent); trim it
- * on hardware at the minimum supply voltage (ALC console mode: watch g_slow
- * reach 1.0). power_corr_db compensates the coupler/detector response droop
- * with frequency: it scales the measured forward and reflected power so the
- * reading matches the true power (identical tandem-match arms assumed). The
- * array is writable so the trims update it in RAM (no persistence);
- * s_band_default keeps the factory values for a reset. */
+/* Per-band TX calibration: the amateur-band reference frequency and the drive
+ * level offset in dBFS. The band is selected by the real TX frequency (not the
+ * BPF index: several bands share one BPF filter), with boundaries at the
+ * arithmetic mean of adjacent frequencies. The level is calibrated so the
+ * input-to-output transfer settles at BOARD_TX_MAX_POWER_W on every band (which
+ * makes K band-independent); trim it on hardware at the minimum supply voltage
+ * (ALC console mode: watch g_slow reach 1.0). The array is writable so the trims
+ * update it in RAM (no persistence); s_band_default keeps the factory values for
+ * a reset. */
 typedef struct {
     uint32_t freq_hz;
     float    level_db;
-    float    power_corr_db;
 } AlcBandCal;
 
 static const AlcBandCal s_band_default[APP_ALC_BAND_COUNT] = {
-    {  1900000u, -15.5f, 0.14f },
-    {  3700000u, -20.5f, 0.14f },
-    {  5360000u, -20.0f, 0.19f },
-    {  7100000u, -19.5f, 0.23f },
-    { 10100000u, -18.0f, 0.26f },
-    { 14200000u, -18.0f, 0.23f },
-    { 18100000u, -19.0f, 0.27f },
-    { 21200000u, -19.0f, 0.35f },
-    { 24900000u, -16.0f, 0.45f },
-    { 28500000u, -6.0f, 0.63f },
-    { 51000000u, -6.0f, 1.14f },
+    {  1900000u, -17.5f },
+    {  3700000u, -19.3f },
+    {  5360000u, -18.8f },
+    {  7100000u, -19.0f },
+    { 10100000u, -17.0f },
+    { 14200000u, -17.0f },
+    { 18100000u, -17.7f },
+    { 21200000u, -18.0f },
+    { 24900000u, -15.1f },
+    { 28500000u, -10.2f },
+    { 51000000u, -7.6f },
 };
 
 static AlcBandCal s_band[APP_ALC_BAND_COUNT];
+
+/* Start the K window from scratch. Called from the transition points that
+ * invalidate the accumulated blocks; those already hold an IRQ lock covering
+ * the I2S DMA ISR that fills the window. */
+static void alc_k_window_reset(void) {
+    s_k_win.num   = 0.0f;
+    s_k_win.den   = 0.0f;
+    s_k_win.count = 0u;
+}
 
 void App_Alc_Init(void) {
     s_limit_mw        = 0u;
@@ -321,6 +332,7 @@ void App_Alc_Init(void) {
     s_k_valid         = false;
     s_k_settle        = 0u;
     s_k_pa_guard_s    = 0.0f;
+    alc_k_window_reset();
     for (uint32_t idx = 0u; idx < APP_ALC_K_DELAY_BLOCKS; idx++) {
         s_pred_pow_dly[idx] = 0.0f;
     }
@@ -359,7 +371,6 @@ void App_Alc_Init(void) {
     s_band_index      = 0u;
     s_band_valid      = false;
     s_level_scale     = 1.0f;
-    s_power_corr      = 1.0f;
     for (uint32_t idx = 0u; idx < APP_ALC_BAND_COUNT; idx++) {
         s_band[idx] = s_band_default[idx];
     }
@@ -408,6 +419,7 @@ void App_Alc_SetPowerLimit(float txpwr_w) {
         s_ref_avg_w      = 0.0f;
         s_tx_ramp        = 1.0f;
         s_tx_ramp_active = false;
+        alc_k_window_reset();
         Drv_Fpga_SetTxGainQ15(0);
         Bsp_Irq_Restore(irq);
         return;
@@ -431,6 +443,7 @@ static void tune_enter(AlcTuneOwner owner, float power_w) {
     s_k_mod               = k_mod;
     s_tune.owner          = owner;
     s_tune.active         = true;
+    alc_k_window_reset();
 }
 
 static void tune_leave(void) {
@@ -438,6 +451,7 @@ static void tune_leave(void) {
     s_k_mod       = s_tune.saved_k_mod;
     s_tune.owner  = ALC_TUNE_NONE;
     s_tune.active = false;
+    alc_k_window_reset();
 }
 
 static void tune_apply_gain_locked(void) {
@@ -551,7 +565,7 @@ void App_Alc_NotifyFrequency(uint32_t freq_hz) {
     s_band_index     = band;
     s_band_valid     = true;
     s_level_scale    = Sdr_Db2Lin(s_band[band].level_db);
-    s_power_corr     = Sdr_Db2Lin(s_band[band].power_corr_db);
+    App_TxMonitor_NotifyBand(band);
     s_p_pred         = 0.0f;
     s_fwd_avg_w      = 0.0f;
     s_ref_avg_w      = 0.0f;
@@ -559,6 +573,7 @@ void App_Alc_NotifyFrequency(uint32_t freq_hz) {
     s_fast_hold           = 0u;
     s_swr_hold            = 0u;
     s_swr_attack_cooldown = 0u;
+    alc_k_window_reset();
 
     if (s_limit_mw != 0u) {
         gain       = alc_total_gain();
@@ -600,42 +615,6 @@ float App_Alc_ResetLevelDb(void) {
     return level;
 }
 
-float App_Alc_GetPowerCorr(void) {
-    return s_power_corr;
-}
-
-float App_Alc_AdjustPowerCorrDb(float delta_db) {
-    uint32_t irq;
-    float    corr;
-
-    /* delta_db == 0 reads the current value without changing it. */
-    irq  = Bsp_Irq_Save();
-    corr = s_band[s_band_index].power_corr_db + delta_db;
-    if (corr < APP_ALC_POWER_CORR_DB_MIN) {
-        corr = APP_ALC_POWER_CORR_DB_MIN;
-    } else if (corr > APP_ALC_POWER_CORR_DB_MAX) {
-        corr = APP_ALC_POWER_CORR_DB_MAX;
-    }
-    s_band[s_band_index].power_corr_db = corr;
-    s_power_corr = Sdr_Db2Lin(corr);
-    Bsp_Irq_Restore(irq);
-
-    return corr;
-}
-
-float App_Alc_ResetPowerCorrDb(void) {
-    uint32_t irq;
-    float    corr;
-
-    irq  = Bsp_Irq_Save();
-    corr = s_band_default[s_band_index].power_corr_db;
-    s_band[s_band_index].power_corr_db = corr;
-    s_power_corr = Sdr_Db2Lin(corr);
-    Bsp_Irq_Restore(irq);
-
-    return corr;
-}
-
 void App_Alc_NotifyTxStart(void) {
     uint32_t irq;
 
@@ -657,6 +636,7 @@ void App_Alc_NotifyTxStart(void) {
     s_iq_pow_pk      = 0.0f;
     s_k_settle       = APP_ALC_K_SETTLE_BLOCKS;
     s_k_pa_guard_s   = (float)APP_ALC_K_PA_SETTLE_MS * 0.001f;
+    alc_k_window_reset();
     s_fast_hold           = 0u;
     s_swr_hold            = 0u;
     s_swr_attack_cooldown = 0u;
@@ -708,6 +688,7 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
         s_tx_ramp_active = false;
         s_active_layer   = APP_ALC_LAYER_NONE;
         s_gain_q15       = 0u;
+        alc_k_window_reset();
         Drv_Fpga_SetTxGainQ15(0);
         return;
     }
@@ -841,7 +822,6 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     float    pred_pow_dly;
     float    target_w;
     float    fwd;
-    float    expected_w;
     float    g_slow;
     float    g_fast;
     float    p_pred;
@@ -910,36 +890,36 @@ float App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count) {
     s_pred_pow_dly[s_pred_pow_dly_pos] = s_pred_pow_avg;
     s_pred_pow_dly_pos = (s_pred_pow_dly_pos + 1u) % APP_ALC_K_DELAY_BLOCKS;
 
-    /* Input-to-output transfer, a power ratio. Both sides are an average of
-     * power over the same window, so a modulated envelope moves numerator and
-     * denominator together and does not bias K. The update is taken only when
-     * the commanded output (input level times setpoint) is above the detector
-     * floor, so blocks with nothing measurable are skipped. A measured fwd below
-     * the floor is clamped up to it: the true value is unknown but smaller, so
-     * the clamped ratio can only pull K down. While the output stage is still
-     * settling the measured transfer is biased low, so only an upward update
-     * (more attenuation) is accepted then; a downward update waits for the
-     * window to pass. */
-    expected_w = BOARD_TX_MAX_POWER_W * s_iq_pow_avg * k_mod * k_mod;
+    /* Input-to-output transfer K, a power ratio. Both sides are integrated over
+     * the same window, so a modulated envelope moves numerator and denominator
+     * together and does not bias K. Only blocks whose measured fwd is at or
+     * above the detector floor are accumulated: below it the true output is
+     * unknown and cannot be attributed to the amplifier. The applied drive is
+     * already in pred_pow_dly (k_mod, soft-start ramp and every gain layer), so
+     * the layer clamps need no special handling. K_est is not part of the
+     * validity decision: it moves toward the completed window with a partial
+     * blend while the same K is kept between transmissions. */
     if (s_k_settle != 0u) {
         s_k_settle--;
     }
-    if (!s_tune.active && k_mod > 0.0f && expected_w > APP_ALC_K_MIN_FWD_W &&
-        s_k_settle == 0u && pred_pow_dly > 0.0f) {
-        float fwd_use     = (fwd < APP_ALC_K_MIN_FWD_W) ? APP_ALC_K_MIN_FWD_W : fwd;
-        float k_inst      = fwd_use / pred_pow_dly;
-        float alpha_k     = 1.0f - expf(-dt / APP_ALC_K_TAU_S);
-        bool  pa_settling = s_k_pa_guard_s > 0.0f;
+    if (!s_tune.active && k_mod > 0.0f && pred_pow_dly > 0.0f &&
+        s_k_settle == 0u && s_k_pa_guard_s <= 0.0f &&
+        fwd >= APP_ALC_K_MIN_FWD_W) {
+        s_k_win.num += fwd;
+        s_k_win.den += pred_pow_dly;
+        s_k_win.count++;
+        s_k_inst = fwd / pred_pow_dly;
+    }
+    if (s_k_win.count >= APP_ALC_K_WINDOW_BLOCKS) {
+        float k_win = s_k_win.num / s_k_win.den;
 
-        s_k_inst = k_inst;
-        if (!pa_settling || k_inst >= s_k_est) {
-            if (!s_k_valid) {
-                s_k_est   = k_inst;
-                s_k_valid = true;
-            } else {
-                s_k_est += alpha_k * (k_inst - s_k_est);
-            }
+        if (!s_k_valid) {
+            s_k_est   = k_win;
+            s_k_valid = true;
+        } else {
+            s_k_est += APP_ALC_K_WINDOW_BLEND * (k_win - s_k_est);
         }
+        alc_k_window_reset();
     }
 
     /* g_slow is a pure gain correction that pulls the measured average output
@@ -1016,6 +996,10 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
     out->fwd_avg_w      = s_fwd_avg_w;
     out->k_est          = s_k_est;
     out->k_inst         = s_k_inst;
+    out->k_win          = (s_k_win.count != 0u && s_k_win.den > 0.0f)
+                              ? s_k_win.num / s_k_win.den
+                              : 0.0f;
+    out->k_win_blocks   = s_k_win.count;
     out->k_valid        = s_k_valid;
     out->p_pred         = s_p_pred;
     out->tx_ramp        = s_tx_ramp;
