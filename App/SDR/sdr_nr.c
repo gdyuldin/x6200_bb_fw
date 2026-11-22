@@ -88,6 +88,16 @@
 #define NR_GAIN_ATTACK 0.4f
 #define NR_GAIN_RELEASE 0.9f
 
+/* Output make-up restores a fraction of the suppression the gain floor applies,
+ * so the AGC still sees a signal above its noise-derived threshold; the
+ * fraction stays below one so the pause level remains below the input level and
+ * keeps falling as the depth grows. The cap bounds the boost so the deepest
+ * setting cannot lift the residual noise back to full strength. */
+#define NR_MAKEUP_FRACTION 0.3f
+#define NR_MAKEUP_MAX_DB   12.0f
+/* Per-sample ramp, so a change of the depth glides instead of stepping. */
+#define NR_MAKEUP_SMOOTH   0.0004f
+
 /* Passband edge taper: a raised-cosine amplitude roll-off on both band edges,
  * holding the edge gain across the outer bins, so a hard gain cut does not
  * narrow the filter transition band. The transition is NR_EDGE_TAPER_BINS wide
@@ -177,6 +187,9 @@ static struct {
     float gain_smooth[NR_MASK_SIZE];
     float prev_clean_mag2[NR_MASK_SIZE];
 
+    float makeup_lin;
+    float makeup_cur;
+
     /* Frequency-conversion inputs from the event bus; nr_setup_filters maps
      * them to the bin range. */
     SdrModulation rx_mode;
@@ -242,6 +255,7 @@ static inline uint32_t nr_ring_ready(const NrRing *b) {
 static void nr_warmup_restart(void) {
     s_nr.warmup = true;
     s_nr.warmup_cnt = 0u;
+    s_nr.makeup_cur = 1.0f;
     arm_fill_f32(0.0f, s_nr.warmup_sum, NR_MASK_SIZE);
     arm_fill_f32(0.0f, s_nr.speech_prob, NR_MASK_SIZE);
     arm_fill_f32(INFINITY, s_nr.sub_min, NR_MASK_SIZE);
@@ -322,6 +336,16 @@ void Sdr_NR_SetThreshold(float nrthr) {
         s_nr.gain_floor = MAX(powf(10.0f, (-3.0f - 17.0f * depth) / 20.0f),
                               NR_GAIN_FLOOR_MIN);
         s_nr.knee = NR_GAIN_KNEE + NR_GAIN_KNEE_DEPTH * depth;
+
+        /* The floor is the gain a noise-only bin settles on, so it sets how
+         * much make-up the worst case gets; deeper settings suppress more and
+         * are compensated proportionally more. */
+        float floor_db = -20.0f * log10f(s_nr.gain_floor);
+        float makeup_db = NR_MAKEUP_FRACTION * floor_db;
+        if (makeup_db > NR_MAKEUP_MAX_DB) {
+            makeup_db = NR_MAKEUP_MAX_DB;
+        }
+        s_nr.makeup_lin = powf(10.0f, makeup_db / 20.0f);
     }
 }
 
@@ -722,7 +746,16 @@ static void nr_step2(void) {
 
     for (uint32_t i = 0; i < s_nr.hop; i++) {
         float val = nr_ring_get_set(&s_ola, 0.0f);
-        nr_ring_put(&s_out, val * NR_NORM_VAL);
+        float gain = NR_NORM_VAL;
+
+        /* Unity while the profile warms up, then glide the make-up in so the
+         * first suppressed frames are not boosted before the estimate exists. */
+        if (!s_nr.warmup) {
+            s_nr.makeup_cur += (s_nr.makeup_lin - s_nr.makeup_cur) *
+                               NR_MAKEUP_SMOOTH;
+            gain *= s_nr.makeup_cur;
+        }
+        nr_ring_put(&s_out, val * gain);
     }
 }
 
