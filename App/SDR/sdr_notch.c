@@ -14,6 +14,13 @@
 
 #define SDR_NOTCH_NUM_STAGES 1
 
+#define SDR_NOTCH_MANUAL_WIDTH_SCALE 3.0f
+
+/* Upper bound of the width-to-k2 mapping: the tangent stays positive below
+ * a quarter of the sample rate. */
+#define SDR_NOTCH_WIDTH_MAX_HZ \
+    ((float)(SDR_NOTCH_SAMPLE_RATE_HZ / 4u))
+
 
 static arm_biquad_casd_df1_inst_f32 s_filter;
 static float s_filter_coeffs[SDR_NOTCH_NUM_STAGES * 5];
@@ -28,7 +35,7 @@ static struct {
     /* Per-sample LMS step and power smoothing; constant, set in Init */
     float k;
     float mean2_alpha;
-    /* Width-derived notch shape, shared by both modes */
+    /* Width-derived notch shape for the active mode */
     float gain;
     float k2;
     /* Config */
@@ -39,9 +46,15 @@ static struct {
 
 
 /* t = tan(pi*width/fs); k2 = (1-t)/(1+t) sets the notch shape from the width.
- * The manual and auto coefficients both derive from it, so both respect the
- * requested width. */
-static float width_to_k2(float width) {
+ * Manual widens the stopband relative to the requested width because the
+ * center only steps coarsely; auto keeps the raw width and tracks the tone
+ * itself. */
+static float width_to_k2(SdrNotchMode mode, float width) {
+    if (mode == SDR_NOTCH_MODE_MANUAL) {
+        width *= SDR_NOTCH_MANUAL_WIDTH_SCALE;
+    }
+    width = MIN(width, SDR_NOTCH_WIDTH_MAX_HZ);
+
     float t = tanf((float)M_PI * width / (float)SDR_NOTCH_SAMPLE_RATE_HZ);
     return (1.0f - t) / (1.0f + t);
 }
@@ -104,6 +117,9 @@ static float anf_step(float x) {
 
 
 void Sdr_Notch_Init(void) {
+    float center = 1000.0f;
+    float width  = 50.0f;
+
     arm_biquad_cascade_df1_init_f32(&s_filter, SDR_NOTCH_NUM_STAGES,
                                     s_filter_coeffs, s_filter_state);
 
@@ -117,8 +133,15 @@ void Sdr_Notch_Init(void) {
     s_state.mean2_alpha =
         0.01f * 12500.0f / (float)SDR_NOTCH_SAMPLE_RATE_HZ;
 
-    s_state.gain = 1.0f;
-    s_state.k2 = 1.0f;
+    /* Start at the host's default notch setting; the first command block
+     * overrides it. */
+    s_state.center = center;
+    s_state.width = width;
+    s_state.k2 = width_to_k2(s_state.mode, width);
+    s_state.gain = (1.0f + s_state.k2) / 2.0f;
+    s_state.an = MIN(s_state.an_max, MAX(s_state.an_min, center_to_an(center)));
+    apply_coeffs();
+    reset_filter();
 }
 
 /* Called from the main loop while Sdr_Notch_Process() runs in the I2S DMA ISR.
@@ -126,7 +149,7 @@ void Sdr_Notch_Init(void) {
  * swap is serialized, so the ISR never observes a half-applied config or a
  * torn coefficient set. */
 void Sdr_Notch_SetParams(SdrNotchMode mode, float center, float width) {
-    float k2   = width_to_k2(width);
+    float k2   = width_to_k2(mode, width);
     float gain = (1.0f + k2) / 2.0f;
     float an   = center_to_an(center);
 
@@ -139,7 +162,7 @@ void Sdr_Notch_SetParams(SdrNotchMode mode, float center, float width) {
     s_state.center = center;
     s_state.width = width;
 
-    if (width_changed) {
+    if (width_changed || mode_changed) {
         s_state.k2 = k2;
         s_state.gain = gain;
     }

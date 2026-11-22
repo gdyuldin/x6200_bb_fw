@@ -32,6 +32,7 @@
 #include "sdr_cw.h"
 #include "sdr_nb.h"
 #include "sdr_nbfm.h"
+#include "sdr_notch.h"
 #include "sdr_nr.h"
 #include "sdr_resample.h"
 #include "sdr_rx.h"
@@ -663,6 +664,7 @@ int App_Radio_Init(void) {
     Sdr_NB_Init();
     Sdr_AudioResample_Init();
     Sdr_AudioEq_Init();
+    Sdr_Notch_Init();
     Sdr_Rx_Init();
     Sdr_Squelch_Init();
     Sdr_Tx_Init();
