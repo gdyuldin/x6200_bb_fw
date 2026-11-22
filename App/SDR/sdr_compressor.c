@@ -23,16 +23,16 @@
     (2u * SDR_COMPRESSOR_ATT_TAU_MS * SDR_COMPRESSOR_FS / 1000)
 
 /* Downward expansion ratio of the gate below threshold. */
-#define SDR_COMPRESSOR_RATIO_GATE 0.25f
+#define SDR_COMPRESSOR_RATIO_GATE 0.33f
 #define SDR_COMPRESSOR_INV_RATIO_GATE (1.0f / SDR_COMPRESSOR_RATIO_GATE)
 /* Cap on gate suppression so quiet passages are not pushed into silence. */
 #define SDR_COMPRESSOR_MAX_GATE_SUPPRESSION 40.0f
 
-#define SDR_COMPRESSOR_TH (-35.0f)
+#define SDR_COMPRESSOR_TH (-32.0f)
 #define SDR_COMPRESSOR_DEFAULT_RATIO 4.0f
 
 /* Soft-knee width around the threshold, in dB. */
-#define SDR_COMPRESSOR_KNEE_WIDTH_DB 4.0f
+#define SDR_COMPRESSOR_KNEE_WIDTH_DB 6.0f
 
 /* One lookahead slot carries both the sample and its power, so the sliding
  * RMS window and the delayed sample share a single ring. */

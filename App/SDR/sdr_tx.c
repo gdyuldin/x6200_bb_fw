@@ -22,7 +22,7 @@
 
 #define LOG_TAG "app.sdr.tx"
 
-#define SDR_TX_FILTER_NUM_STAGES SDR_IIR_STAGES_5
+#define SDR_TX_FILTER_NUM_STAGES SDR_IIR_STAGES_4
 
 typedef struct {
     bool     needs_audio;
@@ -44,13 +44,18 @@ static const SdrTxPlan k_tx_plans[SDR_MOD_NFM + 1u] = {
     [SDR_MOD_NFM]   = { true,  SDR_TX_RATE_48K },
 };
 
-static arm_biquad_casd_df1_inst_f32 s_lpf_inst;
-static float s_lpf_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
-static float s_lpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
+static arm_biquad_casd_df1_inst_f32 s_lpf1_inst;
+static float s_lpf1_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
+static float s_lpf1_state[SDR_TX_FILTER_NUM_STAGES * 4];
+
+static arm_biquad_casd_df1_inst_f32 s_lpf2_inst;
+static float s_lpf2_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
+static float s_lpf2_state[SDR_TX_FILTER_NUM_STAGES * 4];
 static arm_biquad_casd_df1_inst_f32 s_hpf_inst;
+
 static float s_hpf_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
 static float s_hpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
-static uint32_t s_filter_low_hz  = 160u;
+static uint32_t s_filter_low_hz  = 180u;
 static uint32_t s_filter_high_hz = 2900u;
 
 static SdrSoftClipperConfig s_clipper_voice_cfg;
@@ -80,6 +85,7 @@ static void tx_design_bpf(uint32_t low_hz, uint32_t high_hz)
     };
     uint8_t stages = 0;
 
+    /* Setup HPF */
     if (Sdr_Iir_DesignEllip(&spec, s_hpf_coeffs, &stages) != SDR_IIR_OK) {
         LOG_WARN("TX HPF design failed (%u Hz)", (unsigned)low_hz);
         return;
@@ -87,19 +93,32 @@ static void tx_design_bpf(uint32_t low_hz, uint32_t high_hz)
     arm_biquad_cascade_df1_init_f32(&s_hpf_inst, SDR_TX_FILTER_NUM_STAGES,
                                     s_hpf_coeffs, s_hpf_state);
 
+    /* Setup lpf2 (final) */
     spec.f_edge_hz = (float)high_hz;
     spec.type  = SDR_IIR_TYPE_LPF;
-    if (Sdr_Iir_DesignEllip(&spec, s_lpf_coeffs, &stages) != SDR_IIR_OK) {
-        LOG_WARN("TX LPF design failed (%u Hz)", (unsigned)high_hz);
+    if (Sdr_Iir_DesignEllip(&spec, s_lpf2_coeffs, &stages) != SDR_IIR_OK) {
+        LOG_WARN("TX LPF2 design failed (%u Hz)", (unsigned)high_hz);
         return;
     }
-    arm_biquad_cascade_df1_init_f32(&s_lpf_inst, SDR_TX_FILTER_NUM_STAGES,
-                                    s_lpf_coeffs, s_lpf_state);
+    arm_biquad_cascade_df1_init_f32(&s_lpf2_inst, SDR_TX_FILTER_NUM_STAGES,
+                                    s_lpf2_coeffs, s_lpf2_state);
+
+    /* Setup lpf1 (for compression) */
+    spec.f_edge_hz = (float)high_hz;
+    spec.type  = SDR_IIR_TYPE_LPF;
+    if (Sdr_Iir_DesignCheby2(&spec, s_lpf1_coeffs, &stages) != SDR_IIR_OK) {
+        LOG_WARN("TX LPF1 design failed (%u Hz)", (unsigned)high_hz);
+        return;
+    }
+    arm_biquad_cascade_df1_init_f32(&s_lpf1_inst, SDR_TX_FILTER_NUM_STAGES,
+                                    s_lpf1_coeffs, s_lpf1_state);
+
 }
 
 static void reset_bpf(void) {
     arm_fill_f32(0.0f, s_hpf_state, SDR_TX_FILTER_NUM_STAGES * 4);
-    arm_fill_f32(0.0f, s_lpf_state, SDR_TX_FILTER_NUM_STAGES * 4);
+    arm_fill_f32(0.0f, s_lpf1_state, SDR_TX_FILTER_NUM_STAGES * 4);
+    arm_fill_f32(0.0f, s_lpf2_state, SDR_TX_FILTER_NUM_STAGES * 4);
 }
 
 static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
@@ -193,11 +212,12 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
         /* Voice processing only for the microphone input; host and USB audio
          * bypass the compressor and the voice clipper. */
         if (mic_input) {
+            arm_biquad_cascade_df1_f32(&s_lpf1_inst, s_audio_bpf, s_audio_bpf, n);
             Sdr_Compressor_Process(s_audio_bpf, n);
             Sdr_SoftClipper_Process(&s_clipper_voice_cfg, s_audio_bpf,
                                     s_audio_bpf, n);
         }
-        arm_biquad_cascade_df1_f32(&s_lpf_inst, s_audio_bpf, s_audio_bpf, n);
+        arm_biquad_cascade_df1_f32(&s_lpf2_inst, s_audio_bpf, s_audio_bpf, n);
         arm_copy_f32(s_audio_bpf, monitor, n);
 
         /* Resample the audio down to the modulator rate when needed. */
