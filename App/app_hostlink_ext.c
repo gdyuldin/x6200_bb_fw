@@ -6,6 +6,8 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "sdr_cessb.h"
+#include "sdr_tx.h"
 
 #define LOG_TAG "app.hostlink_ext"
 
@@ -16,6 +18,12 @@
 #define HOSTLINK_EXT_CMD_ADDR     0x4100u
 #define HOSTLINK_EXT_CMD_WORDS    64u
 #define HOSTLINK_EXT_CMD_BYTES    (HOSTLINK_EXT_CMD_WORDS * 4u)
+
+/* Command block word indexes (address 0x4100 + idx * 4). */
+enum {
+    HOSTLINK_EXT_CMD_IDX_TX_FILTER = 0,
+    HOSTLINK_EXT_CMD_IDX_CESSB     = 1,
+};
 
 /* Opens the page; a command block is ignored until this matches. */
 static const uint8_t s_ext_magic[HOSTLINK_EXT_MAGIC_LEN] = {
@@ -32,8 +40,13 @@ static volatile bool     s_knobs_dirty;
 static uint32_t          s_version;
 static bool              s_ext_active;
 
+static void hostlink_ext_tx_filter(uint32_t value);
+static void hostlink_ext_cessb(uint32_t value);
+
 /* NULL = command not handled yet; fill in as support is added. */
 static void (*const s_knob_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
+    [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
+    [HOSTLINK_EXT_CMD_IDX_CESSB]     = hostlink_ext_cessb,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -76,6 +89,36 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
     }
 
     return false;
+}
+
+/* TX filter: f_low is the HPF edge in bits 31..16, f_high the LPF edge in
+ * 15..0, matching the base-block RX filter packing.  The setter validates the
+ * band and logs the rejection. */
+static void hostlink_ext_tx_filter(uint32_t value) {
+    int32_t low  = (int16_t)(value >> 16);
+    int32_t high = (int16_t)(value & 0xFFFFu);
+
+    Sdr_Tx_SetFilterFreq((uint32_t)low, (uint32_t)high);
+}
+
+/* CESSB: bit0 = enable, bits 8..15 = level in 0.1 dB (0..60). */
+static void hostlink_ext_cessb(uint32_t value) {
+    bool     on;
+    uint32_t tenths;
+
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+
+    on     = (value & 1u) != 0u;
+    tenths = (value >> 8) & 0xFFu;
+    if (tenths > 60u) {
+        tenths = 60u;
+    }
+
+    Sdr_Cessb_SetParams(on, (float)tenths / 10.0f);
+    LOG_DEBUG("cessb %s, level %u.%u dB", on ? "enabled" : "disabled",
+              (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
 }
 
 static void hostlink_ext_task(void) {

@@ -15,6 +15,7 @@
 #include "sdr_resample.h"
 #include "sdr_am.h"
 #include "sdr_ssb.h"
+#include "sdr_cessb.h"
 #include "sdr_nbfm.h"
 #include "sdr_cw.h"
 #include "sdr_compressor.h"
@@ -23,6 +24,15 @@
 #define LOG_TAG "app.sdr.tx"
 
 #define SDR_TX_FILTER_NUM_STAGES SDR_IIR_STAGES_4
+
+#define SDR_TX_FILTER_LOW_DEFAULT_HZ  180u
+#define SDR_TX_FILTER_HIGH_DEFAULT_HZ 2900u
+#define SDR_TX_FILTER_MIN_LOW_HZ      50u
+#define SDR_TX_FILTER_MIN_WIDTH_HZ    50u
+#define SDR_TX_FILTER_MAX_HIGH_HZ     5900u
+
+_Static_assert(SDR_CESSB_RATE_HZ == SDR_TX_RATE_12K,
+               "CESSB must run at the SSB modulator rate");
 
 typedef struct {
     bool     needs_audio;
@@ -45,18 +55,21 @@ static const SdrTxPlan k_tx_plans[SDR_MOD_NFM + 1u] = {
 };
 
 static arm_biquad_casd_df1_inst_f32 s_lpf1_inst;
-static float s_lpf1_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
+static float s_lpf1_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
 static float s_lpf1_state[SDR_TX_FILTER_NUM_STAGES * 4];
 
 static arm_biquad_casd_df1_inst_f32 s_lpf2_inst;
-static float s_lpf2_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
+static float s_lpf2_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
 static float s_lpf2_state[SDR_TX_FILTER_NUM_STAGES * 4];
 static arm_biquad_casd_df1_inst_f32 s_hpf_inst;
 
-static float s_hpf_coeffs[SDR_TX_FILTER_NUM_STAGES * 5];
+static float s_hpf_coeffs[2][SDR_TX_FILTER_NUM_STAGES * 5];
 static float s_hpf_state[SDR_TX_FILTER_NUM_STAGES * 4];
-static uint32_t s_filter_low_hz  = 180u;
-static uint32_t s_filter_high_hz = 2900u;
+
+static volatile uint32_t s_filter_id;
+static volatile bool     s_filter_busy;
+static uint32_t s_filter_low_hz  = SDR_TX_FILTER_LOW_DEFAULT_HZ;
+static uint32_t s_filter_high_hz = SDR_TX_FILTER_HIGH_DEFAULT_HZ;
 
 static SdrSoftClipperConfig s_clipper_voice_cfg;
 static SdrSoftClipperConfig s_clipper_am_cfg;
@@ -72,9 +85,12 @@ static struct {
 
 static struct {
     bool reset_bpf;
+    bool filter_switch;
 } s_pending;
 
-static void tx_design_bpf(uint32_t low_hz, uint32_t high_hz)
+/* Design into the given coefficient set.  The caller picks the inactive one so
+ * the running filters never see a partial design. */
+static bool tx_design_bpf(uint32_t id, uint32_t low_hz, uint32_t high_hz)
 {
     SdrIirSpec spec = {
         .edge = SDR_IIR_EDGE_NOISE_BW,
@@ -86,33 +102,28 @@ static void tx_design_bpf(uint32_t low_hz, uint32_t high_hz)
     uint8_t stages = 0;
 
     /* Setup HPF */
-    if (Sdr_Iir_DesignEllip(&spec, s_hpf_coeffs, &stages) != SDR_IIR_OK) {
+    if (Sdr_Iir_DesignEllip(&spec, s_hpf_coeffs[id], &stages) != SDR_IIR_OK) {
         LOG_WARN("TX HPF design failed (%u Hz)", (unsigned)low_hz);
-        return;
+        return false;
     }
-    arm_biquad_cascade_df1_init_f32(&s_hpf_inst, SDR_TX_FILTER_NUM_STAGES,
-                                    s_hpf_coeffs, s_hpf_state);
 
     /* Setup lpf2 (final) */
     spec.f_edge_hz = (float)high_hz;
     spec.type  = SDR_IIR_TYPE_LPF;
-    if (Sdr_Iir_DesignEllip(&spec, s_lpf2_coeffs, &stages) != SDR_IIR_OK) {
+    if (Sdr_Iir_DesignEllip(&spec, s_lpf2_coeffs[id], &stages) != SDR_IIR_OK) {
         LOG_WARN("TX LPF2 design failed (%u Hz)", (unsigned)high_hz);
-        return;
+        return false;
     }
-    arm_biquad_cascade_df1_init_f32(&s_lpf2_inst, SDR_TX_FILTER_NUM_STAGES,
-                                    s_lpf2_coeffs, s_lpf2_state);
 
     /* Setup lpf1 (for compression) */
     spec.f_edge_hz = (float)high_hz;
     spec.type  = SDR_IIR_TYPE_LPF;
-    if (Sdr_Iir_DesignCheby2(&spec, s_lpf1_coeffs, &stages) != SDR_IIR_OK) {
+    if (Sdr_Iir_DesignCheby2(&spec, s_lpf1_coeffs[id], &stages) != SDR_IIR_OK) {
         LOG_WARN("TX LPF1 design failed (%u Hz)", (unsigned)high_hz);
-        return;
+        return false;
     }
-    arm_biquad_cascade_df1_init_f32(&s_lpf1_inst, SDR_TX_FILTER_NUM_STAGES,
-                                    s_lpf1_coeffs, s_lpf1_state);
 
+    return true;
 }
 
 static void reset_bpf(void) {
@@ -135,7 +146,21 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
 
 void Sdr_Tx_Init(void)
 {
-    tx_design_bpf(s_filter_low_hz, s_filter_high_hz);
+    s_filter_id             = 0u;
+    s_filter_busy           = false;
+    s_pending.filter_switch = false;
+
+    if (!tx_design_bpf(s_filter_id, s_filter_low_hz, s_filter_high_hz)) {
+        LOG_ERROR("TX BPF design failed at init");
+    }
+    arm_biquad_cascade_df1_init_f32(&s_hpf_inst, SDR_TX_FILTER_NUM_STAGES,
+                                    s_hpf_coeffs[s_filter_id], s_hpf_state);
+    arm_biquad_cascade_df1_init_f32(&s_lpf2_inst, SDR_TX_FILTER_NUM_STAGES,
+                                    s_lpf2_coeffs[s_filter_id], s_lpf2_state);
+    arm_biquad_cascade_df1_init_f32(&s_lpf1_inst, SDR_TX_FILTER_NUM_STAGES,
+                                    s_lpf1_coeffs[s_filter_id], s_lpf1_state);
+
+    Sdr_Cessb_Init(s_filter_low_hz, s_filter_high_hz);
     Sdr_Compressor_Init();
 
     // Soft clip voice
@@ -150,12 +175,45 @@ void Sdr_Tx_Init(void)
 
 void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz)
 {
+    uint32_t key;
+    uint32_t shadow_id;
+
+    if (low_hz < SDR_TX_FILTER_MIN_LOW_HZ ||
+        low_hz > SDR_TX_FILTER_MAX_HIGH_HZ ||
+        high_hz > SDR_TX_FILTER_MAX_HIGH_HZ ||
+        high_hz < low_hz + SDR_TX_FILTER_MIN_WIDTH_HZ) {
+        LOG_WARN("TX filter invalid (%u..%u Hz), keeping %u..%u",
+                 (unsigned)low_hz, (unsigned)high_hz,
+                 (unsigned)s_filter_low_hz, (unsigned)s_filter_high_hz);
+        return;
+    }
     if (low_hz == s_filter_low_hz && high_hz == s_filter_high_hz) {
         return;
     }
-    s_filter_low_hz  = low_hz;
-    s_filter_high_hz = high_hz;
-    tx_design_bpf(low_hz, high_hz);
+
+    key           = Bsp_Irq_SaveLow();
+    s_filter_busy = true;
+    shadow_id     = s_filter_id ^ 1u;
+    Bsp_Irq_RestoreLow(key);
+
+    if (!tx_design_bpf(shadow_id, low_hz, high_hz)) {
+        LOG_WARN("TX filter design failed (%u..%u Hz), keeping %u..%u",
+                 (unsigned)low_hz, (unsigned)high_hz,
+                 (unsigned)s_filter_low_hz, (unsigned)s_filter_high_hz);
+        key = Bsp_Irq_SaveLow();
+        s_filter_busy = false;
+        Bsp_Irq_RestoreLow(key);
+        return;
+    }
+
+    key = Bsp_Irq_SaveLow();
+    s_filter_busy           = false;
+    s_pending.filter_switch = true;
+    s_filter_low_hz         = low_hz;
+    s_filter_high_hz        = high_hz;
+    Bsp_Irq_RestoreLow(key);
+
+    Sdr_Cessb_SetBand(low_hz, high_hz);
 }
 
 bool Sdr_Tx_ModeSupported(SdrModulation mode)
@@ -177,6 +235,13 @@ bool Sdr_Tx_ModeSupported(SdrModulation mode)
 }
 
 static void apply_pending(void) {
+    if (s_pending.filter_switch && !s_filter_busy) {
+        s_pending.filter_switch = false;
+        s_filter_id ^= 1u;
+        s_hpf_inst.pCoeffs  = s_hpf_coeffs[s_filter_id];
+        s_lpf1_inst.pCoeffs = s_lpf1_coeffs[s_filter_id];
+        s_lpf2_inst.pCoeffs = s_lpf2_coeffs[s_filter_id];
+    }
     if (s_pending.reset_bpf) {
         s_pending.reset_bpf = false;
         reset_bpf();
@@ -254,10 +319,12 @@ void Sdr_Tx_Process(const float *audio48, uint32_t n, SdrModulation mode,
     case SDR_MOD_LSB:
     case SDR_MOD_LSB_D:
         Sdr_LSB_Mod(audio_dsp, &iq);
+        Sdr_Cessb_Process(&iq, true);
         break;
     case SDR_MOD_USB:
     case SDR_MOD_USB_D:
         Sdr_USB_Mod(audio_dsp, &iq);
+        Sdr_Cessb_Process(&iq, false);
         break;
     case SDR_MOD_CW:
     case SDR_MOD_CWR:

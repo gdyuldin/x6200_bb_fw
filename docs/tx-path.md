@@ -18,7 +18,8 @@ flowchart LR
     VOICE -->|no| AF["TX audio filter<br/>+ resampling"]
     COMP --> AF
     AF --> MOD["Modulator<br/>per mode"]
-    MOD --> IQ["Baseband I/Q<br/>48 kHz"]
+    MOD --> CESSB["CESSB<br/>SSB only, 12 kHz"]
+    CESSB --> IQ["Baseband I/Q<br/>48 kHz"]
     IQ --> ALC["ALC scaling<br/>level + gain limits"]
     ALC --> STAGE["TX staging ring<br/>Q1.31"]
     STAGE --> FPGA["FPGA<br/>up-convert + DAC"]
@@ -84,6 +85,19 @@ given peak level. Its threshold can be adjusted, and it can be enabled or
 disabled, from the calibration console (see [calibration.md](calibration.md)).
 Host and USB line-in audio bypass the compressor and the voice clipper. The
 AM/SAM path still applies its own asymmetric modulator clipper.
+
+## Controlled-envelope SSB (CESSB)
+
+The LSB/USB modulators feed a controlled-envelope stage before the IQ is
+interpolated to 48 kHz. It shifts the sideband to zero, magnitude-clips it, and
+adds a low-pass-filtered clipping correction to the delayed signal, which raises
+the average envelope for the same peak. The stage is enabled by default at
++2 dB; the correction filter edges and the band shift follow the current TX
+passband and are recomputed when the host changes it. AM, NFM, CW and the tune
+and calibration carriers bypass it.
+
+The ALC remains downstream of CESSB and works on the envelope-linear IQ, so the
+resulting PEP gain for a given level is confirmed on hardware.
 
 ## Automatic level control (ALC)
 

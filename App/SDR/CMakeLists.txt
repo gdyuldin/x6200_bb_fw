@@ -6,6 +6,7 @@ target_sources(App PRIVATE
     sdr_halfband_decim.c
     sdr_sideband.c
     sdr_ssb.c
+    sdr_cessb.c
     sdr_cw.c
     sdr_am.c
     sdr_fm_disc.c

@@ -102,6 +102,18 @@ collide.
 | `0x4008` | layout version, 32-bit |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
 
+Current extended-page commands:
+
+| Address | Contents |
+|---|---|
+| `0x4100` | TX filter: bits 31..16 = HPF edge (Hz), bits 15..0 = LPF edge (Hz), same packing as the base-block RX filter |
+| `0x4104` | CESSB: bit 0 = enable, bits 8..15 = level in 0.1 dB (0..60, clamped) |
+
+The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
+An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
+previous setting stays. These values are not persisted: the host sends them
+again after each boot.
+
 The page is closed until the magic string is written: until the eight bytes of
 `0x4000..0x4007` match, every command word is ignored. A write to `0x4000` can
 also carry the version word in the same transaction.
@@ -126,8 +138,11 @@ handler table, and a shadow diff in the main-loop task) and is a good reference.
    `s_knob_handlers` at that index. Unused slots stay `0` and are skipped.
 4. **Apply the setting.** Call the subsystem that owns the value. For a radio
    setting, write through the `App_RadioState_*` setters; for a value that must
-   survive a power cycle, route it through the matching `App_Nvram_*` call. The
-   transport layer is not touched.
+   survive a power cycle, route it through the matching `App_Nvram_*` call. A
+   control with its own main-loop state (for example the TX filter and CESSB)
+   may call the owning subsystem directly when the staged
+   `App_RadioState_Begin/Apply` transaction cannot safely be used from a second
+   task. The transport layer is not touched.
 5. **Drive it from the host.** Send the magic once, then write the word — either
    on its own by addressing it, or together with the rest of the block from
    `0x4100`.

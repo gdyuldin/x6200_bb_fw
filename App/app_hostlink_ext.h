@@ -15,8 +15,15 @@
  *   0x4008          layout version (32-bit)
  *   0x4100..0x41FF  command block, auto-increment, word at idx*4
  *
+ * Command block words:
+ *   idx 0, 0x4100  TX filter: bits 31..16 = HPF edge, bits 15..0 = LPF edge
+ *                  (same packing as the base-block RX filter)
+ *   idx 1, 0x4104  CESSB: bit0 = enable, bits 8..15 = level in 0.1 dB
+ *                  (0..60, clamped)
+ *
  * The command block is ignored until the magic matches; the magic write must
  * come first. The page is write-only, so the transport read path is untouched.
+ * A 0xFFFFFFFF word is the host's "not sent" sentinel and is ignored.
  */
 
 int App_HostLinkExt_Init(void);

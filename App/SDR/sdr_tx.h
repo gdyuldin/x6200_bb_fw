@@ -21,7 +21,9 @@
 void Sdr_Tx_Init(void);
 
 /* Store the TX audio band-pass edges.  Values are identical for all audio
- * modes; CW ignores them.  Redesigning the coefficients happens in the setter. */
+ * modes; CW ignores them.  Task context: the setter designs the coefficients
+ * into an inactive set and the switch happens at a block boundary in the audio
+ * ISR.  An invalid or unsupported band is logged and ignored. */
 void Sdr_Tx_SetFilterFreq(uint32_t low_hz, uint32_t high_hz);
 
 /* Process one 48 kHz audio block into a 48 kHz IQ block.
