@@ -297,7 +297,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
      * bypass it. */
     if (tx_in == APP_RADIO_TX_IN_MIC) {
         if (s_applied_mic == (uint8_t)APP_RADIO_MIC_HANDLE) {
-            App_MicPre_Process(s_mic_audio, n_samples);
+            // App_MicPre_Process(s_mic_audio, n_samples);
         }
         Sdr_AudioEq_Process(SDR_AUDIO_EQ_MIC, s_mic_audio, n_samples);
     }
