@@ -5,6 +5,7 @@
 #include "app_nvram.h"
 #include "app_power.h"
 #include "app_scheduler.h"
+#include "app_stream.h"
 #include "board_config.h"
 #include "bsp_boot.h"
 #include "bsp_log.h"
@@ -20,6 +21,12 @@
 
 static void hostcmd_poll(void) {
     uint8_t c = 0;
+
+    /* In the custom framing the receive direction carries COBS audio, owned by
+     * App_Stream; the single-character commands are default-framing only. */
+    if (App_Stream_GetMode() == APP_STREAM_MODE_CUSTOM) {
+        return;
+    }
     while (Bsp_Uart_ReadChar(BSP_UART_AUX, &c) == 1) {
         LOG_DEBUG("0x%02X '%c'", (unsigned)c,
                   (c >= 0x20u && c < 0x7Fu) ? (char)c : '.');
@@ -46,10 +53,8 @@ static void hostcmd_poll(void) {
 }
 
 int App_HostCmd_Init(void) {
-    if (Bsp_Uart_StartRx(BSP_UART_AUX) != 0) {
-        LOG_ERROR("aux rx start failed");
-        return -1;
-    }
+    /* USART2 is armed for receive by App_Stream_Init; this task only decodes the
+     * default-framing single-character commands. */
     return App_Scheduler_Add(hostcmd_poll, 10u);
 }
 

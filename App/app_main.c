@@ -18,6 +18,7 @@
 #include "app_radio_rfpath.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
+#include "app_stream.h"
 #include "app_telemetry.h"
 #include "app_tx_monitor.h"
 #include "bsp_init.h"
@@ -89,6 +90,9 @@ static void app_init(void) {
         LOG_ERROR("hand-mic key init failed, continuing without hkey");
     }
     App_Telemetry_Init();
+    /* Owns the USART2 receive arming and the custom framing; must run before the
+     * host command task that drains the same port in the default framing. */
+    App_Stream_Init();
     App_HostCmd_Init();
 #if APP_CONSOLE_ENABLE
     rc = App_CalBias_Init();

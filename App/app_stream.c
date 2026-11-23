@@ -1,19 +1,354 @@
 #include "app_stream.h"
 
+#include <string.h>
+
+#include "app_cobs.h"
+#include "app_scheduler.h"
+#include "bsp_irq.h"
 #include "bsp_log.h"
+#include "bsp_memory.h"
+#include "bsp_uart.h"
 
 #define LOG_TAG "app.stream"
 
-static AppStreamMode s_mode = APP_STREAM_MODE_DEFAULT;
+/* Equal-length telemetry chunks: 552 = 6 x 92. */
+#define APP_STREAM_TELEM_CHUNK   92u
+
+/* Frames per transmit priority ring and host audio samples per type ring. */
+#define APP_STREAM_TX_QUEUE      8u
+#define APP_STREAM_RX_SAMPLES    1024u
+
+/* Default-framing SLIP, single trailing END (a leading END would form an empty
+ * frame between packets). */
+#define APP_STREAM_SLIP_END      0xC0u
+#define APP_STREAM_SLIP_ESC      0xDBu
+#define APP_STREAM_SLIP_ESC_END  0xDCu
+#define APP_STREAM_SLIP_ESC_ESC  0xDDu
+
+/* Wire payload of an audio frame: type, seq and the mono samples. */
+#define APP_STREAM_AUDIO_PAYLOAD (2u + 2u * APP_STREAM_FRAME_SAMPLES)
+
+/* Receive byte polling period; the USART2 receive ring is drained here. */
+#define APP_STREAM_RX_PERIOD_MS  1u
+
+typedef struct {
+    uint16_t len;
+    uint8_t  data[APP_COBS_ENCODED_MAX];
+} AppStreamTxFrame;
+
+typedef struct {
+    uint16_t        head;
+    uint16_t        tail;
+    AppStreamTxFrame frame[APP_STREAM_TX_QUEUE];
+} AppStreamTxRing;
+
+typedef struct {
+    uint16_t head;
+    uint16_t tail;
+    int16_t  data[APP_STREAM_RX_SAMPLES];
+} AppStreamRxRing;
+
+static AppStreamMode s_mode       = APP_STREAM_MODE_DEFAULT;
+static AppStreamMode s_framing    = APP_STREAM_MODE_DEFAULT;
 static bool          s_host_audio;
+static bool          s_busy;
+static uint8_t       s_telem_frame_id;
+static uint8_t       s_audio_seq;
+static AppStreamTxRing   s_audio_tx BSP_RAM_D1_BSS;
+static AppStreamTxRing   s_telem_tx BSP_RAM_D1_BSS;
+static AppStreamRxRing   s_rx_play BSP_RAM_D1_BSS;
+static AppStreamRxRing   s_rx_txin BSP_RAM_D1_BSS;
+static AppCobsDecoder    s_rx_dec;
+static AppStreamStats    s_stats;
+static uint8_t s_dma_buf[APP_STREAM_WIRE_MAX]
+    __attribute__((section(".dma_d2"), aligned(32)));
+
+static void stream_pump(void);
+static void stream_apply(void);
+static void stream_rx_task(void);
+static void stream_tx_done(int status, void *ctx);
+
+static uint16_t tx_mask(void) {
+    return APP_STREAM_TX_QUEUE - 1u;
+}
+
+static bool tx_push(AppStreamTxRing *r, const uint8_t *data, uint16_t len) {
+    uint16_t next = (uint16_t)((r->head + 1u) & tx_mask());
+
+    if (next == r->tail) {
+        return false;
+    }
+    r->frame[r->head].len = len;
+    memcpy(r->frame[r->head].data, data, len);
+    r->head = next;
+    return true;
+}
+
+static const uint8_t *tx_peek(const AppStreamTxRing *r, uint16_t *len) {
+    if (r->head == r->tail) {
+        return 0;
+    }
+    *len = r->frame[r->tail].len;
+    return r->frame[r->tail].data;
+}
+
+static void tx_pop(AppStreamTxRing *r) {
+    if (r->head != r->tail) {
+        r->tail = (uint16_t)((r->tail + 1u) & tx_mask());
+    }
+}
+
+static void tx_reset(AppStreamTxRing *r) {
+    r->head = 0u;
+    r->tail = 0u;
+}
+
+static AppStreamRxRing *rx_ring_for(uint8_t type) {
+    if (type == APP_STREAM_FRAME_PLAY) {
+        return &s_rx_play;
+    }
+    if (type == APP_STREAM_FRAME_TXIN) {
+        return &s_rx_txin;
+    }
+    return 0;
+}
+
+static void rx_push_sample(AppStreamRxRing *r, int16_t sample) {
+    uint16_t next = (uint16_t)((r->head + 1u) & (APP_STREAM_RX_SAMPLES - 1u));
+
+    if (next == r->tail) {
+        s_stats.rx_drops++;
+        return;
+    }
+    r->data[r->head] = sample;
+    r->head = next;
+}
+
+static void rx_reset(AppStreamRxRing *r) {
+    r->head = 0u;
+    r->tail = 0u;
+}
+
+static size_t slip_encode(const uint8_t *src, size_t len, uint8_t *dst) {
+    size_t n = 0u;
+
+    for (size_t i = 0u; i < len; i++) {
+        if (src[i] == APP_STREAM_SLIP_END) {
+            dst[n++] = APP_STREAM_SLIP_ESC;
+            dst[n++] = APP_STREAM_SLIP_ESC_END;
+        } else if (src[i] == APP_STREAM_SLIP_ESC) {
+            dst[n++] = APP_STREAM_SLIP_ESC;
+            dst[n++] = APP_STREAM_SLIP_ESC_ESC;
+        } else {
+            dst[n++] = src[i];
+        }
+    }
+    dst[n++] = APP_STREAM_SLIP_END;
+    return n;
+}
+
+/* Switch the applied framing once the channel is idle, dropping any frames that
+ * were queued under the old framing so none is split across the two. */
+static void stream_apply(void) {
+    uint32_t base;
+
+    if (s_busy || s_framing == s_mode) {
+        return;
+    }
+    s_framing = s_mode;
+    base      = Bsp_Irq_SaveLow();
+    tx_reset(&s_audio_tx);
+    tx_reset(&s_telem_tx);
+    Bsp_Irq_RestoreLow(base);
+    LOG_INFO("stream framing %s",
+             s_framing == APP_STREAM_MODE_CUSTOM ? "custom" : "default");
+}
+
+/* Start the next queued frame: audio first, then telemetry. */
+static void stream_pump(void) {
+    const uint8_t *data       = 0;
+    uint16_t       len        = 0u;
+    bool           from_audio = false;
+    uint32_t       base       = Bsp_Irq_SaveLow();
+
+    if (!s_busy && s_framing == APP_STREAM_MODE_CUSTOM) {
+        data = tx_peek(&s_audio_tx, &len);
+        if (data != 0) {
+            from_audio = true;
+        } else {
+            data = tx_peek(&s_telem_tx, &len);
+        }
+        if (data != 0) {
+            memcpy(s_dma_buf, data, len);
+            if (from_audio) {
+                tx_pop(&s_audio_tx);
+            } else {
+                tx_pop(&s_telem_tx);
+            }
+            s_busy = true;
+        }
+    }
+    Bsp_Irq_RestoreLow(base);
+
+    if (data != 0 &&
+        Bsp_Uart_WriteAsync(BSP_UART_AUX, s_dma_buf, len, stream_tx_done, 0) != 0) {
+        base   = Bsp_Irq_SaveLow();
+        s_busy = false;
+        s_stats.tx_drops++;
+        Bsp_Irq_RestoreLow(base);
+        stream_pump();
+    }
+}
+
+static void stream_tx_done(int status, void *ctx) {
+    uint32_t base;
+
+    (void)status;
+    (void)ctx;
+    base   = Bsp_Irq_SaveLow();
+    s_busy = false;
+    Bsp_Irq_RestoreLow(base);
+
+    stream_apply();
+    stream_pump();
+}
+
+static void stream_send_default_telemetry(const uint8_t *packet, size_t len) {
+    uint32_t base;
+    bool     start = false;
+    size_t   n     = 0u;
+
+    base = Bsp_Irq_SaveLow();
+    if (!s_busy) {
+        n      = slip_encode(packet, len, s_dma_buf);
+        s_busy = true;
+        start  = true;
+    }
+    Bsp_Irq_RestoreLow(base);
+
+    if (!start) {
+        s_stats.tx_drops++;
+        return;
+    }
+    if (Bsp_Uart_WriteAsync(BSP_UART_AUX, s_dma_buf, (uint16_t)n, stream_tx_done,
+                            0) != 0) {
+        base   = Bsp_Irq_SaveLow();
+        s_busy = false;
+        s_stats.tx_drops++;
+        Bsp_Irq_RestoreLow(base);
+    }
+}
+
+static void stream_send_chunked_telemetry(const uint8_t *packet, size_t len) {
+    uint8_t payload[4u + APP_STREAM_TELEM_CHUNK];
+    uint8_t enc[APP_COBS_ENCODED_MAX];
+    uint8_t id = s_telem_frame_id++;
+
+    for (size_t off = 0u; off < len; off += APP_STREAM_TELEM_CHUNK) {
+        size_t n = len - off;
+        int    el;
+
+        if (n > APP_STREAM_TELEM_CHUNK) {
+            n = APP_STREAM_TELEM_CHUNK;
+        }
+        payload[0] = APP_STREAM_FRAME_TELEM;
+        payload[1] = id;
+        payload[2] = (uint8_t)(off & 0xFFu);
+        payload[3] = (uint8_t)((off >> 8) & 0xFFu);
+        memcpy(payload + 4u, packet + off, n);
+
+        el = App_Cobs_Encode(payload, 4u + n, enc, sizeof(enc));
+        if (el <= 0) {
+            s_stats.tx_drops++;
+            continue;
+        }
+        {
+            uint32_t base = Bsp_Irq_SaveLow();
+            if (!tx_push(&s_telem_tx, enc, (uint16_t)el)) {
+                s_stats.tx_drops++;
+            }
+            Bsp_Irq_RestoreLow(base);
+        }
+    }
+    stream_pump();
+}
+
+static void stream_rx_frame(const uint8_t *frame, size_t len) {
+    AppStreamRxRing *r;
+    uint8_t          type;
+
+    if (!s_host_audio || len < APP_STREAM_AUDIO_PAYLOAD) {
+        s_stats.rx_drops++;
+        return;
+    }
+    type = frame[0];
+    r    = rx_ring_for(type);
+    if (r == 0 || len != APP_STREAM_AUDIO_PAYLOAD) {
+        s_stats.rx_drops++;
+        return;
+    }
+    for (size_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
+        int16_t sample = (int16_t)((uint16_t)frame[2u + 2u * i] |
+                                   ((uint16_t)frame[3u + 2u * i] << 8));
+        rx_push_sample(r, sample);
+    }
+}
+
+static void stream_rx_task(void) {
+    uint8_t byte;
+
+    /* The receive direction is shared by mode: default framing is polled by the
+     * host command module, custom framing (COBS audio) is decoded here. */
+    if (s_mode != APP_STREAM_MODE_CUSTOM) {
+        return;
+    }
+    while (Bsp_Uart_ReadChar(BSP_UART_AUX, &byte) == 1) {
+        const uint8_t *frame = 0;
+        size_t         len   = 0u;
+
+        if (App_Cobs_DecodeByte(&s_rx_dec, byte, &frame, &len) == 1) {
+            stream_rx_frame(frame, len);
+        }
+    }
+}
+
+int App_Stream_Init(void) {
+    App_Cobs_DecoderInit(&s_rx_dec);
+    tx_reset(&s_audio_tx);
+    tx_reset(&s_telem_tx);
+    rx_reset(&s_rx_play);
+    rx_reset(&s_rx_txin);
+    s_mode           = APP_STREAM_MODE_DEFAULT;
+    s_framing        = APP_STREAM_MODE_DEFAULT;
+    s_host_audio     = false;
+    s_busy           = false;
+    s_telem_frame_id = 0u;
+    s_audio_seq      = 0u;
+    memset(&s_stats, 0, sizeof(s_stats));
+
+    if (Bsp_Uart_StartRx(BSP_UART_AUX) != 0) {
+        LOG_ERROR("host uart rx start failed");
+        return -1;
+    }
+    if (App_Scheduler_Add(stream_rx_task, APP_STREAM_RX_PERIOD_MS) != 0) {
+        LOG_ERROR("rx task not registered");
+        return -1;
+    }
+    LOG_INFO("stream ready, framing %s",
+             s_framing == APP_STREAM_MODE_CUSTOM ? "custom" : "default");
+    return 0;
+}
 
 void App_Stream_SetMode(AppStreamMode mode) {
     if (mode == s_mode) {
         return;
     }
     s_mode = mode;
-    LOG_INFO("stream mode %s",
-             mode == APP_STREAM_MODE_CUSTOM ? "custom" : "default");
+    if (s_mode == APP_STREAM_MODE_CUSTOM) {
+        /* Discard any default-framing bytes already in the decoder. */
+        App_Cobs_DecoderInit(&s_rx_dec);
+    }
+    stream_apply();
 }
 
 AppStreamMode App_Stream_GetMode(void) {
@@ -30,4 +365,85 @@ void App_Stream_SetHostAudio(bool on) {
 
 bool App_Stream_GetHostAudio(void) {
     return s_host_audio;
+}
+
+void App_Stream_SendTelemetry(const uint8_t *packet, size_t len) {
+    if (packet == 0 || len == 0u) {
+        return;
+    }
+    if (s_framing == APP_STREAM_MODE_DEFAULT) {
+        stream_send_default_telemetry(packet, len);
+    } else {
+        stream_send_chunked_telemetry(packet, len);
+    }
+}
+
+void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {
+    uint8_t payload[APP_STREAM_AUDIO_PAYLOAD];
+    uint8_t enc[APP_COBS_ENCODED_MAX];
+    uint8_t seq = s_audio_seq++;
+    int     el;
+
+    if (pcm == 0 || samples != APP_STREAM_FRAME_SAMPLES) {
+        return;
+    }
+    if (!s_host_audio || s_framing != APP_STREAM_MODE_CUSTOM) {
+        return;
+    }
+    if (type != APP_STREAM_FRAME_DEMOD && type != APP_STREAM_FRAME_MIC) {
+        return;
+    }
+
+    payload[0] = type;
+    payload[1] = seq;
+    for (size_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
+        payload[2u + 2u * i] = (uint8_t)((uint16_t)pcm[i] & 0xFFu);
+        payload[3u + 2u * i] = (uint8_t)(((uint16_t)pcm[i] >> 8) & 0xFFu);
+    }
+
+    el = App_Cobs_Encode(payload, sizeof(payload), enc, sizeof(enc));
+    if (el <= 0) {
+        s_stats.tx_drops++;
+        return;
+    }
+    {
+        uint32_t base = Bsp_Irq_SaveLow();
+        if (!tx_push(&s_audio_tx, enc, (uint16_t)el)) {
+            s_stats.tx_drops++;
+        }
+        Bsp_Irq_RestoreLow(base);
+    }
+    stream_pump();
+}
+
+size_t App_Stream_ReadAudio(uint8_t type, int16_t *pcm, size_t samples) {
+    AppStreamRxRing *r = rx_ring_for(type);
+    size_t           got = 0u;
+    uint32_t         base;
+
+    if (r == 0 || pcm == 0 || samples == 0u) {
+        return 0u;
+    }
+    base = Bsp_Irq_SaveLow();
+    while (got < samples && r->tail != r->head) {
+        pcm[got++] = r->data[r->tail];
+        r->tail    = (uint16_t)((r->tail + 1u) & (APP_STREAM_RX_SAMPLES - 1u));
+    }
+    Bsp_Irq_RestoreLow(base);
+
+    if (got < samples) {
+        s_stats.rx_underruns++;
+    }
+    return got;
+}
+
+void App_Stream_GetStats(AppStreamStats *out) {
+    uint32_t base;
+
+    if (out == 0) {
+        return;
+    }
+    base = Bsp_Irq_SaveLow();
+    *out = s_stats;
+    Bsp_Irq_RestoreLow(base);
 }
