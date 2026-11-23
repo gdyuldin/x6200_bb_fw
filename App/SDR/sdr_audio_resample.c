@@ -29,6 +29,12 @@ static SdrHalfbandDecim s_decim_48_9;
 static float s_state_decim_48_9[SDR_AUDIO_DECIM_48_STATE_LEN]
     __attribute__((aligned(32)));
 
+/* Second 48 -> 24 kHz stage for the host microphone route, which carries the
+ * raw microphone signal and runs alongside the local receive path. */
+static SdrHalfbandDecim s_decim_48_9_mic;
+static float s_state_decim_48_9_mic[SDR_AUDIO_DECIM_48_STATE_LEN]
+    __attribute__((aligned(32)));
+
 
 /* Interpolation: 24 -> 48 kHz stage, plus 12 -> 24 kHz stage feeding it */
 static arm_fir_interpolate_instance_f32 s_fir_interp_24_8;
@@ -49,6 +55,7 @@ static volatile uint32_t s_interp_size_errors;
 
 static struct {
     bool reset_decim_48;
+    bool reset_decim_48_mic;
     bool reset_interp_24;
     bool reset_interp_24_play;
     bool reset_interp_12;
@@ -58,6 +65,9 @@ void Sdr_AudioResample_Init(void)
 {
     Sdr_HalfbandDecim_Init(&s_decim_48_9, sdr_decim_48_9_coeffs,
                            SDR_DECIM_48_9_NUM_TAPS, s_state_decim_48_9,
+                           DRV_CODEC_BLOCK_FRAMES);
+    Sdr_HalfbandDecim_Init(&s_decim_48_9_mic, sdr_decim_48_9_coeffs,
+                           SDR_DECIM_48_9_NUM_TAPS, s_state_decim_48_9_mic,
                            DRV_CODEC_BLOCK_FRAMES);
 
     (void)arm_fir_interpolate_init_f32(&s_fir_interp_24_8,
@@ -85,25 +95,41 @@ void Sdr_AudioResample_Reset(void)
 {
     uint32_t mask = Bsp_Irq_SaveLow();
     s_pending.reset_decim_48 = true;
+    s_pending.reset_decim_48_mic = true;
     s_pending.reset_interp_12 = true;
     s_pending.reset_interp_24 = true;
     s_pending.reset_interp_24_play = true;
     Bsp_Irq_RestoreLow(mask);
 }
 
-uint32_t Sdr_Audio_Decimate_48_24(const float *in, uint32_t in_size, float *out)
+/* Shared 48 -> 24 kHz stage body for the local receive path and the host
+ * microphone route; each caller passes its own instance and state. */
+static uint32_t decim_48_run(SdrHalfbandDecim *decim, bool *reset,
+                             const float *in, uint32_t in_size, float *out)
 {
     if (in == NULL || out == NULL || in_size != DRV_CODEC_BLOCK_FRAMES) {
         s_decim_size_errors++;
         return 0u;
     }
-    if (s_pending.reset_decim_48) {
-        s_pending.reset_decim_48 = false;
-        Sdr_HalfbandDecim_Reset(&s_decim_48_9);
+    if (*reset) {
+        *reset = false;
+        Sdr_HalfbandDecim_Reset(decim);
     }
 
-    Sdr_HalfbandDecim_Process(&s_decim_48_9, in, out, DRV_CODEC_BLOCK_FRAMES);
+    Sdr_HalfbandDecim_Process(decim, in, out, DRV_CODEC_BLOCK_FRAMES);
     return SDR_AUDIO_BLOCK_24K;
+}
+
+uint32_t Sdr_Audio_Decimate_48_24(const float *in, uint32_t in_size, float *out)
+{
+    return decim_48_run(&s_decim_48_9, &s_pending.reset_decim_48, in, in_size,
+                        out);
+}
+
+uint32_t Sdr_Audio_Decimate_48_24_Mic(const float *in, uint32_t in_size, float *out)
+{
+    return decim_48_run(&s_decim_48_9_mic, &s_pending.reset_decim_48_mic, in,
+                        in_size, out);
 }
 
 uint32_t Sdr_Audio_Interpolate_12_To_24(const float *in, uint32_t in_size, float *out)

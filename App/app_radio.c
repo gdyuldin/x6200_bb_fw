@@ -164,6 +164,30 @@ static int16_t s_play_i16[SDR_AUDIO_BLOCK_24K];
 static float   s_play_f24[SDR_AUDIO_BLOCK_24K];
 static float   s_play_48[DRV_CODEC_BLOCK_FRAMES];
 
+/* Host microphone route: raw microphone staged down to 24 kHz and accumulated
+ * into a MIC frame; host transmit route: host audio staged up to 48 kHz for
+ * the modulator. */
+static struct {
+    float    f24[SDR_AUDIO_BLOCK_24K];
+    int16_t  i16[APP_STREAM_FRAME_SAMPLES];
+    uint32_t acc_len;
+} s_mic;
+static int16_t s_txin_i16[SDR_AUDIO_BLOCK_24K];
+static float   s_txin_f24[SDR_AUDIO_BLOCK_24K];
+static float   s_txin_48[DRV_CODEC_BLOCK_FRAMES];
+
+/* Clamp a normalized float sample to int16 with symmetric full scale. */
+static int16_t audio_f32_to_i16(float v) {
+    float s = v * 32767.0f;
+
+    if (s > 32767.0f) {
+        s = 32767.0f;
+    } else if (s < -32768.0f) {
+        s = -32768.0f;
+    }
+    return (int16_t)s;
+}
+
 /* Slow normalizer gain for the DEMOD stream: the spectrum noise estimate is
  * smoothed, the gain aims the band noise at APP_RADIO_STREAM_NOISE_DBFS and
  * slews toward it. Returns the linear gain. */
@@ -235,15 +259,74 @@ static void radio_demod_tap(const float *samples, uint32_t n, void *ctx) {
     s_stream.acc_len = 0u;
 
     for (uint32_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
-        float v = s_stream.acc[i] * 32767.0f;
-        if (v > 32767.0f) {
-            v = 32767.0f;
-        } else if (v < -32768.0f) {
-            v = -32768.0f;
-        }
-        pcm[i] = (int16_t)v;
+        pcm[i] = audio_f32_to_i16(s_stream.acc[i]);
     }
     App_Stream_SendAudio(APP_STREAM_FRAME_DEMOD, pcm, APP_STREAM_FRAME_SAMPLES);
+}
+
+/* Raw microphone tap: the left ADC at 48 kHz, decimated to 24 kHz and
+ * accumulated into a MIC frame when the route is enabled and the microphone is
+ * the active capture source. Runs in the I2S DMA ISR. */
+static void radio_mic_tap(const float *mic48, bool mic_active) {
+    if ((App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_MIC) == 0u ||
+        !mic_active) {
+        s_mic.acc_len = 0u;
+        return;
+    }
+
+    /* The raw microphone, without the local modulation preamp, so a host codec
+     * that feeds it back through the transmit chain does not clip. */
+    if (Sdr_Audio_Decimate_48_24_Mic(mic48, DRV_CODEC_BLOCK_FRAMES,
+                                     s_mic.f24) != SDR_AUDIO_BLOCK_24K) {
+        return;
+    }
+    if (s_mic.acc_len + SDR_AUDIO_BLOCK_24K > APP_STREAM_FRAME_SAMPLES) {
+        s_mic.acc_len = 0u;
+    }
+    for (uint32_t i = 0u; i < SDR_AUDIO_BLOCK_24K; i++) {
+        s_mic.i16[s_mic.acc_len + i] = audio_f32_to_i16(s_mic.f24[i]);
+    }
+    s_mic.acc_len += SDR_AUDIO_BLOCK_24K;
+    if (s_mic.acc_len < APP_STREAM_FRAME_SAMPLES) {
+        return;
+    }
+    s_mic.acc_len = 0u;
+    App_Stream_SendAudio(APP_STREAM_FRAME_MIC, s_mic.i16, APP_STREAM_FRAME_SAMPLES);
+}
+
+/* Host transmit route: read a 24 kHz frame from the host and interpolate it to
+ * the 48 kHz modulator input. A shortfall is silence and bumps the underrun
+ * counter. Runs in the I2S DMA ISR. */
+static void radio_txin_inject(float *in_audio, unsigned n_samples) {
+    if (App_Stream_ReadAudio(APP_STREAM_FRAME_TXIN, s_txin_i16,
+                             SDR_AUDIO_BLOCK_24K) == SDR_AUDIO_BLOCK_24K) {
+        for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
+            s_txin_f24[k] = (float)s_txin_i16[k] * (1.0f / 32768.0f);
+        }
+        Sdr_Audio_Interpolate_24_To_48(s_txin_f24, SDR_AUDIO_BLOCK_24K,
+                                       s_txin_48);
+        for (unsigned i = 0u; i < n_samples; i++) {
+            in_audio[i] = s_txin_48[i];
+        }
+    } else {
+        for (unsigned i = 0u; i < n_samples; i++) {
+            in_audio[i] = 0.0f;
+        }
+    }
+}
+
+/* Read one host PLAY frame and interpolate it to 48 kHz; returns false with no
+ * audio on a shortfall. Runs in the I2S DMA ISR. */
+static bool radio_play_fetch(float *out48) {
+    if (App_Stream_ReadAudio(APP_STREAM_FRAME_PLAY, s_play_i16,
+                             SDR_AUDIO_BLOCK_24K) != SDR_AUDIO_BLOCK_24K) {
+        return false;
+    }
+    for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
+        s_play_f24[k] = (float)s_play_i16[k] * (1.0f / 32768.0f);
+    }
+    Sdr_Audio_Interpolate_24_To_48_Play(s_play_f24, SDR_AUDIO_BLOCK_24K, out48);
+    return true;
 }
 
 /*
@@ -382,10 +465,14 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                              : APP_RADIO_TX_IN_NONE;
     float left_in_k  = 0.0f;
     float right_in_k = 0.0f;
+    /* Microphone preamp applied to the mic audio after the shared EQ; the raw
+     * microphone itself is kept at unity. */
+    float mic_pre    = 1.0f;
 
     switch (tx_in) {
     case APP_RADIO_TX_IN_MIC:
-        left_in_k = 10.0f * audio_in_q31_to_f;
+        mic_pre   = 10.0f;
+        left_in_k = audio_in_q31_to_f;
         break;
     case APP_RADIO_TX_IN_USB:
         left_in_k = audio_in_q31_to_f;
@@ -398,13 +485,22 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
         break;
     }
 
+    /* The microphone is the active capture source for the hand microphone in
+     * transmit and for the voice-recording loop in receive. */
+    bool mic_active = tx_in == APP_RADIO_TX_IN_MIC ||
+                      (s_radio_mode == APP_RADIO_MODE_RX &&
+                       App_RadioState_GetVoiceRec());
+    if (mic_active) {
+        left_in_k = audio_in_q31_to_f;
+    }
+
     for (size_t i = 0; i < n_samples; i++) {
         s_mic_audio[i] = (float)in_audio_buf[2 * i] * left_in_k;
     }
 
-    /* Mic conditioning only for the hand microphone; the USB and host inputs
-     * bypass it. */
-    if (tx_in == APP_RADIO_TX_IN_MIC) {
+    /* Microphone EQ applies to both microphone branches: transmit and voice
+     * recording. The USB and host inputs bypass it. */
+    if (mic_active) {
         if (s_applied_mic == (uint8_t)APP_RADIO_MIC_HANDLE) {
             // App_MicPre_Process(s_mic_audio, n_samples);
         }
@@ -412,8 +508,19 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
     }
 
     for (size_t i = 0; i < n_samples; i++) {
-        s_in_audio[i] = s_mic_audio[i] +
+        s_in_audio[i] = s_mic_audio[i] * mic_pre +
                         (float)in_audio_buf[2 * i + 1] * right_in_k;
+    }
+
+    /* Host audio routes. In transmit, the host input replaces the modulator
+     * audio for any audio-carrying source. */
+    bool txin_active = s_radio_mode == APP_RADIO_MODE_TX &&
+                       tx_in != APP_RADIO_TX_IN_NONE &&
+                       (App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_TXIN) != 0u;
+
+    radio_mic_tap(s_mic_audio, mic_active);
+    if (txin_active) {
+        radio_txin_inject(s_in_audio, n_samples);
     }
 
     /* One multiplier per DAC per block: left DAC (HPR + host) and
@@ -425,19 +532,32 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
     if (s_radio_mode == APP_RADIO_MODE_RX) {
         if (App_RadioState_GetVoiceRec()) {
             /* Voice recording: neither demodulation nor modulation runs. The
-             * left ADC (microphone) goes to the left DAC and the right ADC
-             * (host line-in) to the right DAC, both with the same block scale
-             * as the modulation input. s_in_audio stays a TX-only buffer.
-             * The Q31 factors cancel, so the ADC-to-DAC transfer is folded into
-             * one coefficient per channel. */
-            const float mic_k  = 20.0f * audio_in_q31_to_f * left_audio_out_k;
-            const float host_k = audio_in_q31_to_f * right_audio_out_k;
+             * left ADC (microphone, after the microphone EQ) goes to the left
+             * DAC and the right ADC (host line-in) to the right DAC, both with
+             * the same block scale as the modulation input. s_in_audio stays a
+             * TX-only buffer. */
+            if ((App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_PLAY) != 0u) {
+                /* Host playback route: the recovered host audio drives the
+                 * speaker in place of the local monitor passthrough. */
+                bool play_ok = radio_play_fetch(s_play_48);
 
-            for (size_t i = 0; i < n_samples; i++) {
-                out_audio_buf[2u * i] =
-                    clip_q63_to_q31((q63_t)((float)in_audio_buf[2 * i] * mic_k));
-                out_audio_buf[2u * i + 1] =
-                    clip_q63_to_q31((q63_t)((float)in_audio_buf[2 * i + 1] * host_k));
+                for (size_t i = 0; i < n_samples; i++) {
+                    float sample = play_ok ? s_play_48[i] : 0.0f;
+                    out_audio_buf[2u * i] =
+                        clip_q63_to_q31(sample * left_audio_out_k);
+                    out_audio_buf[2u * i + 1] =
+                        clip_q63_to_q31(sample * right_audio_out_k);
+                }
+            } else {
+                const float mic_k  = 20.0f * left_audio_out_k;
+                const float host_k = audio_in_q31_to_f * right_audio_out_k;
+
+                for (size_t i = 0; i < n_samples; i++) {
+                    out_audio_buf[2u * i] =
+                        clip_q63_to_q31((q63_t)(s_mic_audio[i] * mic_k));
+                    out_audio_buf[2u * i + 1] =
+                        clip_q63_to_q31((q63_t)((float)in_audio_buf[2 * i + 1] * host_k));
+                }
             }
             out_filled = true;
         } else if (Sdr_Rx_Process(s_rx_audio, DRV_CODEC_BLOCK_FRAMES)) {
@@ -449,17 +569,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
              * host PLAY stream, interpolated 24 -> 48 kHz; a shortfall is
              * silence. Without the route the local audio is used. */
             if (play_mode) {
-                play_ok = (App_Stream_ReadAudio(APP_STREAM_FRAME_PLAY, s_play_i16,
-                                                SDR_AUDIO_BLOCK_24K) ==
-                           SDR_AUDIO_BLOCK_24K);
-                if (play_ok) {
-                    for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
-                        s_play_f24[k] = (float)s_play_i16[k] * (1.0f / 32768.0f);
-                    }
-                    Sdr_Audio_Interpolate_24_To_48_Play(s_play_f24,
-                                                        SDR_AUDIO_BLOCK_24K,
-                                                        s_play_48);
-                }
+                play_ok = radio_play_fetch(s_play_48);
             }
 
             for (size_t i = 0; i < DRV_CODEC_BLOCK_FRAMES; i++) {
@@ -499,7 +609,7 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                                 DRV_CODEC_BLOCK_FRAMES);
         } else {
             Sdr_Tx_Process(s_in_audio, DRV_CODEC_BLOCK_FRAMES, s_tx_mode,
-                           tx_in == APP_RADIO_TX_IN_MIC,
+                           tx_in == APP_RADIO_TX_IN_MIC || txin_active,
                            s_tx_pub_f_i, s_tx_pub_f_q, s_mon_audio);
 
             if (!s_tx_signal_inhibit) {
