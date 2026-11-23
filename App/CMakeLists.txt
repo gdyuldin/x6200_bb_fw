@@ -20,6 +20,7 @@ add_library(App STATIC
     app_hostlink.c
     app_hostlink_ext.c
     app_cobs.c
+    app_stream.c
     app_scheduler.c
     app_fpga.c
 )

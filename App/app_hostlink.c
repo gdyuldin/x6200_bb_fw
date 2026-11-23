@@ -179,7 +179,14 @@ static size_t hostlink_read_zero_region(uint16_t reg, uint16_t start,
 }
 
 static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
+    size_t ext;
+
     App_Power_NotifyHostFrame();
+
+    ext = App_HostLinkExt_Read(reg, dst, cap);
+    if (ext != 0u) {
+        return ext;
+    }
 
     if (reg <= HOSTLINK_BASE_INFO_END) {
         size_t off = (size_t)reg;

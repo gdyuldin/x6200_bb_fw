@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "app_scheduler.h"
+#include "app_stream.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
@@ -20,16 +21,34 @@
 #define HOSTLINK_EXT_CMD_WORDS    64u
 #define HOSTLINK_EXT_CMD_BYTES    (HOSTLINK_EXT_CMD_WORDS * 4u)
 
+/* Capability block, readable with the page closed: layout version, caps word,
+ * audio sample rate, samples per audio frame. */
+#define HOSTLINK_EXT_READ_ADDR    0x4008u
+#define HOSTLINK_EXT_READ_WORDS   4u
+#define HOSTLINK_EXT_READ_BYTES   (HOSTLINK_EXT_READ_WORDS * 4u)
+
 /* Command block word indexes (address 0x4100 + idx * 4). */
 enum {
     HOSTLINK_EXT_CMD_IDX_TX_FILTER = 0,
     HOSTLINK_EXT_CMD_IDX_CESSB     = 1,
     HOSTLINK_EXT_CMD_IDX_CW_PEAK   = 2,
+    HOSTLINK_EXT_CMD_IDX_STREAM    = 3,
+    HOSTLINK_EXT_CMD_IDX_AUDIO     = 4,
 };
 
 /* Opens the page; a command block is ignored until this matches. */
 static const uint8_t s_ext_magic[HOSTLINK_EXT_MAGIC_LEN] = {
     'R', '2', 'R', 'F', 'E', '_', 'F', 'W'
+};
+
+/* Capability block. The caps word packs proto_ver in bits 0..7 and the
+ * capability bits in bits 8..15. */
+static const uint32_t s_caps_words[HOSTLINK_EXT_READ_WORDS] = {
+    HOSTLINK_EXT_LAYOUT_VERSION,
+    (APP_STREAM_PROTO_VER & 0xFFu) |
+        ((uint32_t)(APP_STREAM_CAP_CUSTOM | APP_STREAM_CAP_HOST_AUDIO) << 8),
+    APP_STREAM_SAMPLE_RATE_HZ,
+    APP_STREAM_FRAME_SAMPLES,
 };
 
 static uint8_t           s_magic_rx[HOSTLINK_EXT_MAGIC_LEN] BSP_RAM_D1_BSS;
@@ -45,12 +64,16 @@ static bool              s_ext_active;
 static void hostlink_ext_tx_filter(uint32_t value);
 static void hostlink_ext_cessb(uint32_t value);
 static void hostlink_ext_cw_peak(uint32_t value);
+static void hostlink_ext_stream(uint32_t value);
+static void hostlink_ext_audio(uint32_t value);
 
 /* NULL = command not handled yet; fill in as support is added. */
 static void (*const s_knob_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
     [HOSTLINK_EXT_CMD_IDX_CESSB]     = hostlink_ext_cessb,
     [HOSTLINK_EXT_CMD_IDX_CW_PEAK]   = hostlink_ext_cw_peak,
+    [HOSTLINK_EXT_CMD_IDX_STREAM]    = hostlink_ext_stream,
+    [HOSTLINK_EXT_CMD_IDX_AUDIO]     = hostlink_ext_audio,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -93,6 +116,26 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
     }
 
     return false;
+}
+
+size_t App_HostLinkExt_Read(uint16_t reg, uint8_t *dst, size_t cap) {
+    size_t off;
+    size_t n;
+
+    if (dst == 0 || cap == 0u) {
+        return 0u;
+    }
+    if (reg < HOSTLINK_EXT_READ_ADDR ||
+        reg >= HOSTLINK_EXT_READ_ADDR + HOSTLINK_EXT_READ_BYTES) {
+        return 0u;
+    }
+    off = (size_t)(reg - HOSTLINK_EXT_READ_ADDR);
+    n   = HOSTLINK_EXT_READ_BYTES - off;
+    if (n > cap) {
+        n = cap;
+    }
+    memcpy(dst, (const uint8_t *)s_caps_words + off, n);
+    return n;
 }
 
 /* TX filter: f_low is the HPF edge in bits 31..16, f_high the LPF edge in
@@ -140,6 +183,23 @@ static void hostlink_ext_cw_peak(uint32_t value) {
     Sdr_CW_SetPeak(on, (float)tenths / 10.0f);
     LOG_DEBUG("cw peak %s, q %u.%u", on ? "enabled" : "disabled",
               (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
+}
+
+/* Stream mode: bits 0..7, 0 = default framing, 1 = custom framing. */
+static void hostlink_ext_stream(uint32_t value) {
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+    App_Stream_SetMode((value & 0xFFu) == 1u ? APP_STREAM_MODE_CUSTOM
+                                             : APP_STREAM_MODE_DEFAULT);
+}
+
+/* Stream audio: bit0 enables host audio processing. */
+static void hostlink_ext_audio(uint32_t value) {
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+    App_Stream_SetHostAudio((value & 1u) != 0u);
 }
 
 static void hostlink_ext_task(void) {
