@@ -31,6 +31,10 @@
 /* Receive byte polling period; the USART2 receive ring is drained here. */
 #define APP_STREAM_RX_PERIOD_MS  1u
 
+/* Drop/underrun report period; a host cannot act on a loss, so a warning is
+ * enough and is rate-limited to one line per period. */
+#define APP_STREAM_STATS_PERIOD_MS 1000u
+
 typedef struct {
     uint16_t len;
     uint8_t  data[APP_COBS_ENCODED_MAX];
@@ -60,12 +64,19 @@ static AppStreamRxRing   s_rx_play BSP_RAM_D1_BSS;
 static AppStreamRxRing   s_rx_txin BSP_RAM_D1_BSS;
 static AppCobsDecoder    s_rx_dec;
 static AppStreamStats    s_stats;
+static struct {
+    uint32_t tx_drops;
+    uint32_t rx_drops;
+    uint32_t rx_underruns;
+    uint32_t uart_drops;
+} s_stats_last;
 static uint8_t s_dma_buf[APP_STREAM_WIRE_MAX]
     __attribute__((section(".dma_d2"), aligned(32)));
 
 static void stream_pump(void);
 static void stream_apply(void);
 static void stream_rx_task(void);
+static void stream_stats_task(void);
 static void stream_tx_done(int status, void *ctx);
 
 static uint16_t tx_mask(void) {
@@ -324,6 +335,39 @@ static void stream_rx_task(void) {
     stream_pump();
 }
 
+/* Report host audio loss once per period. A host cannot recover a dropped or
+ * short frame, so this is a warning, not an error, and it stays quiet while the
+ * counters do not move. */
+static void stream_stats_task(void) {
+    AppStreamStats snapshot;
+    uint32_t       uart_now;
+    uint32_t       tx_drops;
+    uint32_t       rx_drops;
+    uint32_t       rx_underruns;
+    uint32_t       uart_drops;
+
+    App_Stream_GetStats(&snapshot);
+    uart_now = (uint32_t)Bsp_Uart_RxDropped(BSP_UART_AUX);
+
+    tx_drops     = snapshot.tx_drops - s_stats_last.tx_drops;
+    rx_drops     = snapshot.rx_drops - s_stats_last.rx_drops;
+    rx_underruns = snapshot.rx_underruns - s_stats_last.rx_underruns;
+    uart_drops   = uart_now - s_stats_last.uart_drops;
+
+    if (tx_drops != 0u || rx_drops != 0u || rx_underruns != 0u ||
+        uart_drops != 0u) {
+        LOG_WARN("host audio loss: tx drops %u, rx drops %u, rx underruns %u, "
+                 "uart rx drops %u",
+                 (unsigned)tx_drops, (unsigned)rx_drops,
+                 (unsigned)rx_underruns, (unsigned)uart_drops);
+    }
+
+    s_stats_last.tx_drops     = snapshot.tx_drops;
+    s_stats_last.rx_drops     = snapshot.rx_drops;
+    s_stats_last.rx_underruns = snapshot.rx_underruns;
+    s_stats_last.uart_drops   = uart_now;
+}
+
 int App_Stream_Init(void) {
     App_Cobs_DecoderInit(&s_rx_dec);
     tx_reset(&s_audio_tx);
@@ -337,6 +381,7 @@ int App_Stream_Init(void) {
     s_telem_frame_id = 0u;
     s_audio_seq      = 0u;
     memset(&s_stats, 0, sizeof(s_stats));
+    memset(&s_stats_last, 0, sizeof(s_stats_last));
 
     if (Bsp_Uart_StartRx(BSP_UART_AUX) != 0) {
         LOG_ERROR("host uart rx start failed");
@@ -344,6 +389,10 @@ int App_Stream_Init(void) {
     }
     if (App_Scheduler_Add(stream_rx_task, APP_STREAM_RX_PERIOD_MS) != 0) {
         LOG_ERROR("rx task not registered");
+        return -1;
+    }
+    if (App_Scheduler_Add(stream_stats_task, APP_STREAM_STATS_PERIOD_MS) != 0) {
+        LOG_ERROR("stats task not registered");
         return -1;
     }
     LOG_INFO("stream ready, framing %s",
