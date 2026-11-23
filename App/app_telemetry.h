@@ -10,15 +10,11 @@
  * packet: magic, 512 spectrum bins, a flag word and the power/S-meter
  * scalars. Byte offsets and sizes are fixed by the host protocol; field names
  * are local only. The trailing crc is CRC-32/MPEG-2 over 0x000..0x223.
- */
-
-#define TELEMETRY_FLOW_MAGIC     0xAA5555AAu
+ */#define TELEMETRY_FLOW_MAGIC     0xAA5555AAu
 #define TELEMETRY_FLOW_FFT_BINS  512u
 #define TELEMETRY_FLOW_SIZE      552u
 /* Bytes covered by the trailing crc: 0x000..0x223. */
 #define TELEMETRY_FLOW_CRC_LEN   548u
-/* Worst-case SLIP frame: 0xC0 + 2x552 escaped bytes + 0xC0. */
-#define APP_TELEMETRY_FRAME_MAX  1106u
 
 /* flag word (offset 0x204). */
 #define TELEMETRY_FLOW_FLAG_RESYNC            (1u << 0)
@@ -73,16 +69,8 @@ _Static_assert(offsetof(telemetry_flow_t, reserved_3) == 0x216, "reserved_3 offs
 _Static_assert(offsetof(telemetry_flow_t, hkey) == 0x220, "hkey offset");
 _Static_assert(offsetof(telemetry_flow_t, crc) == 0x224, "crc offset");
 
-typedef enum {
-    APP_TELEMETRY_FRAMING_SLIP = 0,
-    APP_TELEMETRY_FRAMING_RAW,
-    APP_TELEMETRY_FRAMING_COBS
-} AppTelemetryFraming;
-
+/* The wire framing and the transmit queue live in App_Stream; this module only
+ * builds the packet. */
 int App_Telemetry_Init(void);
 
 void App_Telemetry_SetTx(bool tx);
-
-/* Select the wire framing. COBS is a stub and returns -ENOTSUP; the change is
- * ignored in that case. Takes effect on the next packet. */
-int App_Telemetry_SetFraming(AppTelemetryFraming framing);
