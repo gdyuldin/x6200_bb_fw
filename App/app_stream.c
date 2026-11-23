@@ -320,6 +320,8 @@ static void stream_rx_task(void) {
             stream_rx_frame(frame, len);
         }
     }
+    /* Start any frame queued from the audio ISR; the channel is idle here. */
+    stream_pump();
 }
 
 int App_Stream_Init(void) {
@@ -433,7 +435,8 @@ void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {
         }
         Bsp_Irq_RestoreLow(base);
     }
-    stream_pump();
+    /* The transmit pump is left to the done callback / the receive task; this
+     * runs in the audio ISR and must not start a DMA. */
 }
 
 size_t App_Stream_ReadAudio(uint8_t type, int16_t *pcm, size_t samples) {

@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <math.h>
 
 #include "app_alc.h"
 #include "app_event.h"
@@ -13,6 +14,7 @@
 #include "app_radio_rfpath.h"
 #include "app_radio_state.h"
 #include "app_scheduler.h"
+#include "app_stream.h"
 #include "app_telemetry.h"
 #include "board_config.h"
 #include "bsp_irq.h"
@@ -57,6 +59,16 @@
 /* Time to let the LPF relay sequence and the analog TX path settle after a band
  * change. Used for the FPGA TX mute and for delaying CW generation start. */
 #define APP_RADIO_TX_RELAY_SETTLE_MS 120u
+
+/* Host DEMOD stream level normalizer: a slow gain from the spectrum noise
+ * estimate so the band noise sits near APP_RADIO_STREAM_NOISE_DBFS, leaving
+ * int16 headroom for strong signals. Tune the target and the slew on hardware. */
+#define APP_RADIO_STREAM_NOISE_DBFS  (-60.0f)
+#define APP_RADIO_STREAM_GAIN_MIN_DB (-30.0f)
+#define APP_RADIO_STREAM_GAIN_MAX_DB (40.0f)
+#define APP_RADIO_STREAM_SLEW_DB     0.02f
+#define APP_RADIO_STREAM_NOISE_DOWN  0.002f
+#define APP_RADIO_STREAM_NOISE_UP    0.0005f
 
 static AppRadioMode      s_radio_mode = APP_RADIO_MODE_OFF;
 
@@ -136,6 +148,103 @@ static float s_mic_audio[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 static float s_in_audio[DRV_CODEC_BLOCK_FRAMES];
 static float s_mon_audio[DRV_CODEC_BLOCK_FRAMES];
 static float s_rx_audio[DRV_CODEC_BLOCK_FRAMES];
+
+/* Host stream: the demodulated 24 kHz tap accumulator with its level
+ * normalizer, and the host playback route staging into the 48 kHz DAC block. */
+typedef struct {
+    float    noise_db;
+    float    gain_db;
+    bool     primed;
+    uint32_t acc_len;
+    float    acc[APP_STREAM_FRAME_SAMPLES];
+} AppRadioStream;
+
+static AppRadioStream s_stream;
+static int16_t s_play_i16[SDR_AUDIO_BLOCK_24K];
+static float   s_play_f24[SDR_AUDIO_BLOCK_24K];
+static float   s_play_48[DRV_CODEC_BLOCK_FRAMES];
+
+/* Slow normalizer gain for the DEMOD stream: the spectrum noise estimate is
+ * smoothed, the gain aims the band noise at APP_RADIO_STREAM_NOISE_DBFS and
+ * slews toward it. Returns the linear gain. */
+static float radio_stream_gain(void) {
+    float target_db;
+    float step;
+
+    if (Sdr_Spectrum_Is_Noise_Valid()) {
+        float nz = Sdr_Spectrum_Get_Demod_Noise_Est_Db();
+
+        if (!s_stream.primed) {
+            s_stream.noise_db = nz;
+            s_stream.primed   = true;
+        } else if (nz < s_stream.noise_db) {
+            s_stream.noise_db +=
+                (nz - s_stream.noise_db) * APP_RADIO_STREAM_NOISE_DOWN;
+        } else {
+            s_stream.noise_db +=
+                (nz - s_stream.noise_db) * APP_RADIO_STREAM_NOISE_UP;
+        }
+    }
+
+    target_db = APP_RADIO_STREAM_NOISE_DBFS - s_stream.noise_db;
+    if (target_db < APP_RADIO_STREAM_GAIN_MIN_DB) {
+        target_db = APP_RADIO_STREAM_GAIN_MIN_DB;
+    } else if (target_db > APP_RADIO_STREAM_GAIN_MAX_DB) {
+        target_db = APP_RADIO_STREAM_GAIN_MAX_DB;
+    }
+
+    step = target_db - s_stream.gain_db;
+    if (step > APP_RADIO_STREAM_SLEW_DB) {
+        step = APP_RADIO_STREAM_SLEW_DB;
+    } else if (step < -APP_RADIO_STREAM_SLEW_DB) {
+        step = -APP_RADIO_STREAM_SLEW_DB;
+    }
+    s_stream.gain_db += step;
+
+    return powf(10.0f, s_stream.gain_db / 20.0f);
+}
+
+/* Demodulated 24 kHz tap: normalizes, accumulates a frame and queues it as a
+ * DEMOD frame when the route is enabled. Runs in the I2S DMA ISR. */
+static void radio_demod_tap(const float *samples, uint32_t n, void *ctx) {
+    int16_t pcm[APP_STREAM_FRAME_SAMPLES];
+    float   gain;
+
+    (void)ctx;
+    if (n != SDR_AUDIO_BLOCK_24K) {
+        return;
+    }
+    if ((App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_DEMOD) == 0u) {
+        return;
+    }
+    if (s_radio_mode != APP_RADIO_MODE_RX) {
+        return;
+    }
+    if (s_stream.acc_len + n > APP_STREAM_FRAME_SAMPLES) {
+        s_stream.acc_len = 0u;
+    }
+
+    gain = radio_stream_gain();
+    for (uint32_t i = 0u; i < n; i++) {
+        s_stream.acc[s_stream.acc_len + i] = samples[i] * gain;
+    }
+    s_stream.acc_len += n;
+    if (s_stream.acc_len < APP_STREAM_FRAME_SAMPLES) {
+        return;
+    }
+    s_stream.acc_len = 0u;
+
+    for (uint32_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
+        float v = s_stream.acc[i] * 32767.0f;
+        if (v > 32767.0f) {
+            v = 32767.0f;
+        } else if (v < -32768.0f) {
+            v = -32768.0f;
+        }
+        pcm[i] = (int16_t)v;
+    }
+    App_Stream_SendAudio(APP_STREAM_FRAME_DEMOD, pcm, APP_STREAM_FRAME_SAMPLES);
+}
 
 /*
  * Publish one modulator output block. Called from the I2S DMA ISR by the future
@@ -332,9 +441,30 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
             }
             out_filled = true;
         } else if (Sdr_Rx_Process(s_rx_audio, DRV_CODEC_BLOCK_FRAMES)) {
+            bool  play_mode = (App_Stream_GetHostAudioRoutes() &
+                               APP_STREAM_ROUTE_PLAY) != 0u;
+            bool  play_ok   = false;
+
+            /* Host playback route: replace the local demodulated audio with the
+             * host PLAY stream, interpolated 24 -> 48 kHz; a shortfall is
+             * silence. Without the route the local audio is used. */
+            if (play_mode) {
+                play_ok = (App_Stream_ReadAudio(APP_STREAM_FRAME_PLAY, s_play_i16,
+                                                SDR_AUDIO_BLOCK_24K) ==
+                           SDR_AUDIO_BLOCK_24K);
+                if (play_ok) {
+                    for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
+                        s_play_f24[k] = (float)s_play_i16[k] * (1.0f / 32768.0f);
+                    }
+                    Sdr_Audio_Interpolate_24_To_48_Play(s_play_f24,
+                                                        SDR_AUDIO_BLOCK_24K,
+                                                        s_play_48);
+                }
+            }
 
             for (size_t i = 0; i < DRV_CODEC_BLOCK_FRAMES; i++) {
-                float sample = s_rx_audio[i];
+                float sample = play_mode ? (play_ok ? s_play_48[i] : 0.0f)
+                                         : s_rx_audio[i];
                 if (sidetone) {
                     sample += sidetone[i];
                 }
@@ -666,6 +796,7 @@ int App_Radio_Init(void) {
     Sdr_AudioEq_Init();
     Sdr_Notch_Init();
     Sdr_Rx_Init();
+    Sdr_Rx_SetAudioTap(radio_demod_tap, 0);
     Sdr_Squelch_Init();
     Sdr_Tx_Init();
     Sdr_TwoTone_Init();

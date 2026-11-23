@@ -38,12 +38,19 @@ static arm_fir_interpolate_instance_f32 s_fir_interp_12_5;
 static float s_state_interp_12_5[SDR_AUDIO_INTERP_12_STATE_LEN]
     __attribute__((aligned(32)));
 
+/* Second 24 -> 48 kHz stage for the host playback route, which runs alongside
+ * the local receive path and must not share filter state with it. */
+static arm_fir_interpolate_instance_f32 s_fir_interp_24_play;
+static float s_state_interp_24_play[SDR_AUDIO_INTERP_24_STATE_LEN]
+    __attribute__((aligned(32)));
+
 static volatile uint32_t s_decim_size_errors;
 static volatile uint32_t s_interp_size_errors;
 
 static struct {
     bool reset_decim_48;
     bool reset_interp_24;
+    bool reset_interp_24_play;
     bool reset_interp_12;
 } s_pending;
 
@@ -58,6 +65,12 @@ void Sdr_AudioResample_Init(void)
                                        SDR_INTERP_48_9_NUM_TAPS,
                                        sdr_interp_48_9_coeffs,
                                        s_state_interp_24_8,
+                                       SDR_AUDIO_BLOCK_24K);
+    (void)arm_fir_interpolate_init_f32(&s_fir_interp_24_play,
+                                       SDR_AUDIO_INTERP_FACTOR,
+                                       SDR_INTERP_48_9_NUM_TAPS,
+                                       sdr_interp_48_9_coeffs,
+                                       s_state_interp_24_play,
                                        SDR_AUDIO_BLOCK_24K);
     (void)arm_fir_interpolate_init_f32(&s_fir_interp_12_5,
                                        SDR_AUDIO_INTERP_FACTOR,
@@ -74,6 +87,7 @@ void Sdr_AudioResample_Reset(void)
     s_pending.reset_decim_48 = true;
     s_pending.reset_interp_12 = true;
     s_pending.reset_interp_24 = true;
+    s_pending.reset_interp_24_play = true;
     Bsp_Irq_RestoreLow(mask);
 }
 
@@ -107,17 +121,34 @@ uint32_t Sdr_Audio_Interpolate_12_To_24(const float *in, uint32_t in_size, float
     return SDR_AUDIO_BLOCK_24K;
 }
 
-uint32_t Sdr_Audio_Interpolate_24_To_48(const float *in, uint32_t in_size, float *out)
+/* Shared 24 -> 48 kHz stage body for the local receive path and the host
+ * playback route; each caller passes its own instance and state. */
+static uint32_t interp_24_run(arm_fir_interpolate_instance_f32 *fir, float *state,
+                              bool *reset, const float *in, uint32_t in_size,
+                              float *out)
 {
     if (in == NULL || out == NULL || in_size != SDR_AUDIO_BLOCK_24K) {
         s_interp_size_errors++;
         return 0u;
     }
-    if (s_pending.reset_interp_24) {
-        s_pending.reset_interp_24 = false;
-        memset(s_state_interp_24_8, 0, sizeof(s_state_interp_24_8));
+    if (*reset) {
+        *reset = false;
+        memset(state, 0, SDR_AUDIO_INTERP_24_STATE_LEN * sizeof(float));
     }
 
-    arm_fir_interpolate_f32(&s_fir_interp_24_8, in, out, SDR_AUDIO_BLOCK_24K);
+    arm_fir_interpolate_f32(fir, in, out, SDR_AUDIO_BLOCK_24K);
     return DRV_CODEC_BLOCK_FRAMES;
+}
+
+uint32_t Sdr_Audio_Interpolate_24_To_48(const float *in, uint32_t in_size, float *out)
+{
+    return interp_24_run(&s_fir_interp_24_8, s_state_interp_24_8,
+                         &s_pending.reset_interp_24, in, in_size, out);
+}
+
+uint32_t Sdr_Audio_Interpolate_24_To_48_Play(const float *in, uint32_t in_size,
+                                             float *out)
+{
+    return interp_24_run(&s_fir_interp_24_play, s_state_interp_24_play,
+                         &s_pending.reset_interp_24_play, in, in_size, out);
 }

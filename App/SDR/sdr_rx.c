@@ -142,6 +142,14 @@ static float    s_audio48[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 
 static SdrModulation s_mode = SDR_MOD_LSB;
 
+static SdrRxAudioTapFn s_audio_tap;
+static void           *s_audio_tap_ctx;
+
+void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx) {
+    s_audio_tap     = fn;
+    s_audio_tap_ctx = ctx;
+}
+
 static bool rate_hz_allowed(uint32_t rate_hz) {
     return rate_hz == BOARD_AUDIO_SAMPLE_RATE_HZ * 8u ||
            rate_hz == BOARD_AUDIO_SAMPLE_RATE_HZ * 4u ||
@@ -546,6 +554,9 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
             }
 
             if (audio_demod != NULL && audio_demod_size == SDR_AUDIO_BLOCK_24K) {
+                if (s_audio_tap != 0) {
+                    s_audio_tap(audio_demod, audio_demod_size, s_audio_tap_ctx);
+                }
                 rx_audio_process(audio_demod, audio_demod_size, s_mode);
                 if (plan->post == SDR_RX_AUDIO_POST_INTERP_24_48) {
                     audio_size = Sdr_Audio_Interpolate_24_To_48(

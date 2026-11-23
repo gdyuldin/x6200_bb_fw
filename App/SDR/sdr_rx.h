@@ -27,6 +27,16 @@
 void Sdr_Rx_Init(void);
 
 /*
+ * Register a tap for the demodulated 24 kHz mono block, called before the
+ * common voice chain (equalizer, noise reduction, AGC, squelch) so a host
+ * stream gets the raw demodulated signal. The block is SDR_AUDIO_BLOCK_24K
+ * samples; the callback runs in the I2S DMA ISR. Only non-WFM modes with a
+ * common chain call it. Pass fn = 0 to remove.
+ */
+typedef void (*SdrRxAudioTapFn)(const float *samples, uint32_t n, void *ctx);
+void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx);
+
+/*
  * Push the committed RX configuration.  When the fftdec matches the running
  * generation the configuration is applied at once and SdrRxCfg is published;
  * otherwise it is staged and published when the FPGA raw generation commits.
@@ -39,8 +49,7 @@ void Sdr_Rx_SetConfig(const SdrRxCfg *cfg);
  * when the mode has no plan or no fftdec is usable. */
 bool Sdr_Rx_ClampFftdec(SdrModulation mode, uint8_t *fftdec);
 
-/* Process one RX block.  audio48 must hold DRV_CODEC_BLOCK_FRAMES mono samples
- * at 48 kHz.  The buffer is always filled: zeros when there is no complete raw
+/* Process one RX block.  audio48 must hold DRV_CODEC_BLOCK_FRAMES mono samples * at 48 kHz.  The buffer is always filled: zeros when there is no complete raw
  * I/Q block or the mode has no demodulator.  Returns true when real audio was
  * produced.  Safe from the I2S DMA ISR: no logs, divisions or blocking. */
 bool Sdr_Rx_Process(float *audio48, uint32_t n);
