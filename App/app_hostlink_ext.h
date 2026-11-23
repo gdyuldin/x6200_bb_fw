@@ -28,7 +28,8 @@
  *   idx 2, 0x4108  CW peak: bit0 = enable, bits 8..15 = Q in 0.1
  *                  (10..100, clamped).  Default: enabled, Q = 4.
  *   idx 3, 0x410C  stream mode: bits 0..7, 0 = default framing, 1 = custom
- *   idx 4, 0x4110  stream audio: bit0 = enable host audio processing
+ *   idx 4, 0x4110  stream audio routes: bit0 DEMOD, bit1 PLAY, bit2 MIC,
+ *                  bit3 TXIN (0 = off)
  */
 
 /* Layout revision of this page. A host requires at least this value to use the

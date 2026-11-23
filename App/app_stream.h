@@ -44,6 +44,22 @@
 #define APP_STREAM_FRAME_TXIN  0x04u /* host -> MCU, transmit modulator input  */
 #define APP_STREAM_FRAME_TELEM 0x10u /* MCU -> host, telemetry chunk           */
 
+/* Host audio routes: one bit per signal that crosses the UART. The radio mode
+ * decides where an enabled route applies. */
+#define APP_STREAM_ROUTE_DEMOD (1u << 0) /* MCU -> host, demodulated RX audio   */
+#define APP_STREAM_ROUTE_PLAY  (1u << 1) /* host -> MCU, decoded RX to speaker  */
+#define APP_STREAM_ROUTE_MIC   (1u << 2) /* MCU -> host, microphone audio       */
+#define APP_STREAM_ROUTE_TXIN  (1u << 3) /* host -> MCU, modulator input        */
+#define APP_STREAM_ROUTE_ALL                                                    \
+    (APP_STREAM_ROUTE_DEMOD | APP_STREAM_ROUTE_PLAY | APP_STREAM_ROUTE_MIC |    \
+     APP_STREAM_ROUTE_TXIN)
+
+/* Presets for the common cases (any subset is accepted). */
+#define APP_STREAM_ROUTES_OFF       0u
+#define APP_STREAM_ROUTES_STREAM    (APP_STREAM_ROUTE_DEMOD | APP_STREAM_ROUTE_TXIN)
+#define APP_STREAM_ROUTES_INSERT    APP_STREAM_ROUTE_ALL
+#define APP_STREAM_ROUTES_VOICE_REC (APP_STREAM_ROUTE_MIC | APP_STREAM_ROUTE_PLAY)
+
 typedef enum {
     APP_STREAM_MODE_DEFAULT = 0,
     APP_STREAM_MODE_CUSTOM  = 1,
@@ -63,10 +79,10 @@ int App_Stream_Init(void);
 void          App_Stream_SetMode(AppStreamMode mode);
 AppStreamMode App_Stream_GetMode(void);
 
-/* Enable host audio processing. It covers both the receive and the transmit
- * round trip; the active side follows the radio mode. */
-void App_Stream_SetHostAudio(bool on);
-bool App_Stream_GetHostAudio(void);
+/* Set the host audio routes (mask of APP_STREAM_ROUTE_*); zero disables the
+ * host audio path. Bits outside the mask are ignored. */
+void    App_Stream_SetHostAudioRoutes(uint8_t routes);
+uint8_t App_Stream_GetHostAudioRoutes(void);
 
 /* Queue one telemetry packet; framed by the current mode. Main loop only. */
 void App_Stream_SendTelemetry(const uint8_t *packet, size_t len);

@@ -194,12 +194,12 @@ static void hostlink_ext_stream(uint32_t value) {
                                              : APP_STREAM_MODE_DEFAULT);
 }
 
-/* Stream audio: bit0 enables host audio processing. */
+/* Stream audio routes: bit0 DEMOD, bit1 PLAY, bit2 MIC, bit3 TXIN. */
 static void hostlink_ext_audio(uint32_t value) {
     if (value == 0xFFFFFFFFu) {
         return;
     }
-    App_Stream_SetHostAudio((value & 1u) != 0u);
+    App_Stream_SetHostAudioRoutes((uint8_t)(value & APP_STREAM_ROUTE_ALL));
 }
 
 static void hostlink_ext_task(void) {

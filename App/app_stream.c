@@ -50,7 +50,7 @@ typedef struct {
 
 static AppStreamMode s_mode       = APP_STREAM_MODE_DEFAULT;
 static AppStreamMode s_framing    = APP_STREAM_MODE_DEFAULT;
-static bool          s_host_audio;
+static uint8_t       s_audio_routes;
 static bool          s_busy;
 static uint8_t       s_telem_frame_id;
 static uint8_t       s_audio_seq;
@@ -111,6 +111,16 @@ static AppStreamRxRing *rx_ring_for(uint8_t type) {
         return &s_rx_txin;
     }
     return 0;
+}
+
+static uint8_t rx_route_for(uint8_t type) {
+    if (type == APP_STREAM_FRAME_PLAY) {
+        return APP_STREAM_ROUTE_PLAY;
+    }
+    if (type == APP_STREAM_FRAME_TXIN) {
+        return APP_STREAM_ROUTE_TXIN;
+    }
+    return 0u;
 }
 
 static void rx_push_sample(AppStreamRxRing *r, int16_t sample) {
@@ -277,13 +287,13 @@ static void stream_rx_frame(const uint8_t *frame, size_t len) {
     AppStreamRxRing *r;
     uint8_t          type;
 
-    if (!s_host_audio || len < APP_STREAM_AUDIO_PAYLOAD) {
+    if (len != APP_STREAM_AUDIO_PAYLOAD) {
         s_stats.rx_drops++;
         return;
     }
     type = frame[0];
     r    = rx_ring_for(type);
-    if (r == 0 || len != APP_STREAM_AUDIO_PAYLOAD) {
+    if (r == 0 || (s_audio_routes & rx_route_for(type)) == 0u) {
         s_stats.rx_drops++;
         return;
     }
@@ -320,7 +330,7 @@ int App_Stream_Init(void) {
     rx_reset(&s_rx_txin);
     s_mode           = APP_STREAM_MODE_DEFAULT;
     s_framing        = APP_STREAM_MODE_DEFAULT;
-    s_host_audio     = false;
+    s_audio_routes   = 0u;
     s_busy           = false;
     s_telem_frame_id = 0u;
     s_audio_seq      = 0u;
@@ -355,16 +365,17 @@ AppStreamMode App_Stream_GetMode(void) {
     return s_mode;
 }
 
-void App_Stream_SetHostAudio(bool on) {
-    if (on == s_host_audio) {
+void App_Stream_SetHostAudioRoutes(uint8_t routes) {
+    routes &= (uint8_t)APP_STREAM_ROUTE_ALL;
+    if (routes == s_audio_routes) {
         return;
     }
-    s_host_audio = on;
-    LOG_INFO("stream host audio %s", on ? "on" : "off");
+    s_audio_routes = routes;
+    LOG_INFO("stream audio routes 0x%02X", (unsigned)routes);
 }
 
-bool App_Stream_GetHostAudio(void) {
-    return s_host_audio;
+uint8_t App_Stream_GetHostAudioRoutes(void) {
+    return s_audio_routes;
 }
 
 void App_Stream_SendTelemetry(const uint8_t *packet, size_t len) {
@@ -381,18 +392,27 @@ void App_Stream_SendTelemetry(const uint8_t *packet, size_t len) {
 void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {
     uint8_t payload[APP_STREAM_AUDIO_PAYLOAD];
     uint8_t enc[APP_COBS_ENCODED_MAX];
-    uint8_t seq = s_audio_seq++;
+    uint8_t need;
+    uint8_t seq;
     int     el;
 
     if (pcm == 0 || samples != APP_STREAM_FRAME_SAMPLES) {
         return;
     }
-    if (!s_host_audio || s_framing != APP_STREAM_MODE_CUSTOM) {
+    if (s_framing != APP_STREAM_MODE_CUSTOM) {
         return;
     }
-    if (type != APP_STREAM_FRAME_DEMOD && type != APP_STREAM_FRAME_MIC) {
+    if (type == APP_STREAM_FRAME_DEMOD) {
+        need = APP_STREAM_ROUTE_DEMOD;
+    } else if (type == APP_STREAM_FRAME_MIC) {
+        need = APP_STREAM_ROUTE_MIC;
+    } else {
         return;
     }
+    if ((s_audio_routes & need) == 0u) {
+        return;
+    }
+    seq = s_audio_seq++;
 
     payload[0] = type;
     payload[1] = seq;
