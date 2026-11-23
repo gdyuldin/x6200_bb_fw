@@ -108,11 +108,12 @@ Current extended-page commands:
 |---|---|
 | `0x4100` | TX filter: bits 31..16 = HPF edge (Hz), bits 15..0 = LPF edge (Hz), same packing as the base-block RX filter |
 | `0x4104` | CESSB: bit 0 = enable, bits 8..15 = level in 0.1 dB (0..60, clamped) |
+| `0x4108` | CW peak: bit 0 = enable, bits 8..15 = Q in 0.1 (10..100, clamped). Default: enabled, Q = 2 |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
-previous setting stays. These values are not persisted: the host sends them
-again after each boot.
+previous setting stays. The CW peak Q is clamped to its valid range. These
+values are not persisted: the host sends them again after each boot.
 
 The page is closed until the magic string is written: until the eight bytes of
 `0x4000..0x4007` match, every command word is ignored. A write to `0x4000` can

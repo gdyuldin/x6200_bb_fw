@@ -74,6 +74,10 @@ voice/CW signals:
   the common 24 kHz chain for every non-WFM mode, including NFM. WFM has its own
   profile, applied at 48 kHz after the demodulator's de-emphasis and DC filter.
   Off or flat by default; the host sends the per-band gains and the enable flag.
+- **CW peak** — a narrow resonator on the demodulated CW audio, centred on the
+  key tone. It is enabled by default and controlled from the extended host page.
+  The S-meter tap stays before this filter, so its gain does not change the
+  reported signal strength.
 - **Spectral noise reduction** — reduces steady background noise on the audio.
   Off by default; the threshold comes from the host.
 - **AGC** — automatic gain control that holds the audio level steady for the
@@ -85,8 +89,9 @@ voice/CW signals:
 
 The signal-strength value reported to the host depends on the mode group:
 sideband and CW modes read the in-band power from their demodulator, while
-AM/SAM and FM modes use the in-band power from the spectrum. The value is held
-while transmitting.
+AM/SAM and FM modes use the in-band power from the spectrum. In CW the power is
+measured before the CW peak filter, so the peaking gain does not affect the
+reported value. The value is held while transmitting.
 
 ## Spectrum and waterfall
 

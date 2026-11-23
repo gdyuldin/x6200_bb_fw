@@ -7,6 +7,7 @@
 #include "bsp_log.h"
 #include "bsp_memory.h"
 #include "sdr_cessb.h"
+#include "sdr_cw.h"
 #include "sdr_tx.h"
 
 #define LOG_TAG "app.hostlink_ext"
@@ -23,6 +24,7 @@
 enum {
     HOSTLINK_EXT_CMD_IDX_TX_FILTER = 0,
     HOSTLINK_EXT_CMD_IDX_CESSB     = 1,
+    HOSTLINK_EXT_CMD_IDX_CW_PEAK   = 2,
 };
 
 /* Opens the page; a command block is ignored until this matches. */
@@ -42,11 +44,13 @@ static bool              s_ext_active;
 
 static void hostlink_ext_tx_filter(uint32_t value);
 static void hostlink_ext_cessb(uint32_t value);
+static void hostlink_ext_cw_peak(uint32_t value);
 
 /* NULL = command not handled yet; fill in as support is added. */
 static void (*const s_knob_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
     [HOSTLINK_EXT_CMD_IDX_CESSB]     = hostlink_ext_cessb,
+    [HOSTLINK_EXT_CMD_IDX_CW_PEAK]   = hostlink_ext_cw_peak,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -118,6 +122,23 @@ static void hostlink_ext_cessb(uint32_t value) {
 
     Sdr_Cessb_SetParams(on, (float)tenths / 10.0f);
     LOG_DEBUG("cessb %s, level %u.%u dB", on ? "enabled" : "disabled",
+              (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
+}
+
+/* CW peak: bit0 = enable, bits 8..15 = Q in 0.1 (clamped by the SDR setter). */
+static void hostlink_ext_cw_peak(uint32_t value) {
+    bool     on;
+    uint32_t tenths;
+
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+
+    on     = (value & 1u) != 0u;
+    tenths = (value >> 8) & 0xFFu;
+
+    Sdr_CW_SetPeak(on, (float)tenths / 10.0f);
+    LOG_DEBUG("cw peak %s, q %u.%u", on ? "enabled" : "disabled",
               (unsigned)(tenths / 10u), (unsigned)(tenths % 10u));
 }
 

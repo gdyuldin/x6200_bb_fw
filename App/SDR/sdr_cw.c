@@ -39,6 +39,7 @@
 #define SDR_CW_LEVEL_DB_OFFSET (+3.0f)
 
 #define SDR_CW_FILTER_NUM_STAGES SDR_IIR_STAGES_6
+#define SDR_CW_PEAK_Q_DEFAULT   2.0f
 
 /* K = lag + artificial delay. The full lag range requires K = BLOCK - 1. */
 #define SDR_CW_EVENT_DELAY_FRAMES 63u
@@ -159,6 +160,8 @@ static struct {
 static struct {
     bool lpf_switch;
     bool hpf_switch;
+    bool peak_switch;
+    bool peak_reset;
     bool iir_reset;
     bool fir_reset;
 } s_pending;
@@ -197,6 +200,23 @@ static float s_hpf_coeffs[2][SDR_CW_FILTER_NUM_STAGES * 5];
 static float s_lpf_state[SDR_CW_FILTER_NUM_STAGES * 4];
 static float s_hpf_state[SDR_CW_FILTER_NUM_STAGES * 4];
 
+/* RX peaking resonator on the demodulated audio, centred on the key tone.
+ * Double-buffered like the LPF/HPF: coefficients are designed in the idle set
+ * and switched at a block boundary. */
+static struct {
+    bool     on;
+    float    q;
+} s_peak_cfg;
+static struct {
+    uint32_t tone_hz;
+    float    q;
+    bool     valid;
+} s_peak_set[2];
+static arm_biquad_casd_df1_inst_f32 s_peak;
+static volatile uint32_t s_peak_id;
+static float s_peak_coeffs[2][5];
+static float s_peak_state[4];
+
 /* Demod scratch: the input I/Q shifted to the sidetone, fed to the shared
  * sideband FIR. */
 static float s_rx_i[SDR_CW_RX_BLOCK_SIZE] __attribute__((aligned(32)));
@@ -206,8 +226,9 @@ static float s_rx_q[SDR_CW_RX_BLOCK_SIZE] __attribute__((aligned(32)));
  * once per demod block, read by the squelch in the same ISR pass. */
 static float s_signal_metric;
 
-/* S-meter: per-block in-band power (post-filter audio), EMA-smoothed and
- * peak-held between reads. The last dB value is held while no block runs (TX). */
+/* S-meter: per-block in-band power taken before the CW peak filter, so the
+ * peaking gain does not change the reading. EMA-smoothed and peak-held between
+ * reads. The last dB value is held while no block runs (TX). */
 static float s_level_alpha;
 static float s_level_ema;
 static float s_level_peak;
@@ -695,6 +716,54 @@ static void update_audio_filter(void) {
     update_hpf_cw();
 }
 
+/* Design the CW peaking resonator into one coefficient set.  The topology is a
+ * single biquad with zeros at DC/Nyquist and one complex pole pair; Q sets the
+ * pole radius, and the numerator makes the peak gain grow as 1 + log10(Q),
+ * independent of the centre frequency. */
+static void peak_design(float *coeffs, uint32_t tone_hz, float q) {
+    float w0   = 2.0f * (float)M_PI * (float)tone_hz / (float)SDR_CW_RX_RATE;
+    float bw   = w0 / q;
+    float gain = 1.0f / (1.0f + sinf(bw * 0.5f));
+
+    coeffs[0] = (1.0f - gain) * (1.0f + log10f(q));
+    coeffs[1] = 0.0f;
+    coeffs[2] = -coeffs[0];
+    coeffs[3] = 2.0f * gain * cosf(w0);
+    coeffs[4] = 1.0f - 2.0f * gain;
+}
+
+/* Stage the peaking filter for the current key tone and Q.  Skipped when the
+ * active set already matches. */
+static void stage_peak_cw(void) {
+    uint32_t key = Bsp_Irq_SaveLow();
+    s_pending.peak_switch = false;
+    uint32_t tone = s_state.key_tone_hz;
+    float    q    = s_peak_cfg.q;
+    if (s_peak_set[s_peak_id].valid &&
+        s_peak_set[s_peak_id].tone_hz == tone &&
+        s_peak_set[s_peak_id].q == q) {
+        Bsp_Irq_RestoreLow(key);
+        return;
+    }
+    Bsp_Irq_RestoreLow(key);
+
+    uint32_t shadow_id = s_peak_id ^ 1u;
+    peak_design(s_peak_coeffs[shadow_id], tone, q);
+    s_peak_set[shadow_id].tone_hz = tone;
+    s_peak_set[shadow_id].q       = q;
+    s_peak_set[shadow_id].valid   = true;
+
+    key = Bsp_Irq_SaveLow();
+    s_pending.peak_switch = true;
+    Bsp_Irq_RestoreLow(key);
+}
+
+static void update_peak_cw(void) {
+    if (s_peak_cfg.on) {
+        stage_peak_cw();
+    }
+}
+
 static void gen_sidetone(void) {
     for (size_t i = 0; i < DRV_CODEC_BLOCK_FRAMES; i++) {
         s_sidetone[i] = s_nco_sidetone.real * s_env_block[i] * s_state.key_vol;
@@ -750,6 +819,9 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
         cw_compute_audio_band();
         update_audio_filter();
     }
+    if (cw_new) {
+        update_peak_cw();
+    }
     if (cw_new && rx_changed) {
         cw_update_nco_steps(false);
     }
@@ -803,6 +875,7 @@ static void on_key_tone_change(const SdrKeyToneCfg *cfg, void *user) {
     if (s_state.rx_mode == SDR_MOD_CW || s_state.rx_mode == SDR_MOD_CWR) {
         cw_compute_audio_band();
         update_audio_filter();
+        update_peak_cw();
     }
 }
 
@@ -886,6 +959,37 @@ void Sdr_CW_SetQskTimeAndRatio(uint32_t qsk_ms, uint32_t dash_ratio_x10)
     Bsp_Irq_RestoreLow(key);
 }
 
+void Sdr_CW_SetPeak(bool on, float q)
+{
+    if (!(q >= SDR_CW_PEAK_Q_MIN)) {
+        q = SDR_CW_PEAK_Q_MIN;
+    } else if (q > SDR_CW_PEAK_Q_MAX) {
+        q = SDR_CW_PEAK_Q_MAX;
+    }
+
+    uint32_t key = Bsp_Irq_SaveLow();
+    bool     was_on = s_peak_cfg.on;
+    s_peak_cfg.q = q;
+    Bsp_Irq_RestoreLow(key);
+
+    if (!on) {
+        key = Bsp_Irq_SaveLow();
+        s_peak_cfg.on = false;
+        s_pending.peak_switch = false;
+        Bsp_Irq_RestoreLow(key);
+        return;
+    }
+
+    stage_peak_cw();
+
+    key = Bsp_Irq_SaveLow();
+    if (!was_on) {
+        s_pending.peak_reset = true;
+    }
+    s_peak_cfg.on = true;
+    Bsp_Irq_RestoreLow(key);
+}
+
 
 /* ------------------------------------------------------------------------- */
 /* Init                                                                      */
@@ -932,6 +1036,8 @@ void Sdr_CW_Init(void)
         s_lpf_coeffs[s_lpf_id], s_lpf_state);
     arm_biquad_cascade_df1_init_f32(&s_hpf, SDR_CW_FILTER_NUM_STAGES,
         s_hpf_coeffs[s_hpf_id], s_hpf_state);
+    arm_biquad_cascade_df1_init_f32(&s_peak, 1, s_peak_coeffs[s_peak_id],
+        s_peak_state);
 
     s_state.key_tone_hz = 600;
     s_state.band_low = -250;
@@ -945,8 +1051,17 @@ void Sdr_CW_Init(void)
     s_state.qsk_time_ms = SDR_CW_QSK_TIME_MS_DEFAULT;
     s_state.dash_mult = SDR_CW_DAH_MULT_DEFAULT;
 
+    s_peak_cfg.on = true;
+    s_peak_cfg.q  = SDR_CW_PEAK_Q_DEFAULT;
+    peak_design(s_peak_coeffs[s_peak_id], s_state.key_tone_hz, s_peak_cfg.q);
+    s_peak_set[s_peak_id].tone_hz = s_state.key_tone_hz;
+    s_peak_set[s_peak_id].q       = s_peak_cfg.q;
+    s_peak_set[s_peak_id].valid   = true;
+
     s_pending.lpf_switch = false;
     s_pending.hpf_switch = false;
+    s_pending.peak_switch = false;
+    s_pending.peak_reset = false;
     s_pending.iir_reset = false;
     s_pending.fir_reset = false;
 
@@ -1159,6 +1274,7 @@ static void apply_pending(void) {
         s_pending.iir_reset = false;
         arm_fill_f32(0.0f, s_lpf_state, SDR_CW_FILTER_NUM_STAGES * 4);
         arm_fill_f32(0.0f, s_hpf_state, SDR_CW_FILTER_NUM_STAGES * 4);
+        arm_fill_f32(0.0f, s_peak_state, 4);
         s_level_ema  = 0.0f;
         s_level_peak = 0.0f;
     }
@@ -1171,6 +1287,15 @@ static void apply_pending(void) {
         s_pending.hpf_switch = false;
         s_hpf_id = s_hpf_id ^ 1u;
         s_hpf.pCoeffs = s_hpf_coeffs[s_hpf_id];
+    }
+    if (s_pending.peak_reset) {
+        s_pending.peak_reset = false;
+        arm_fill_f32(0.0f, s_peak_state, 4);
+    }
+    if (s_pending.peak_switch) {
+        s_pending.peak_switch = false;
+        s_peak_id = s_peak_id ^ 1u;
+        s_peak.pCoeffs = s_peak_coeffs[s_peak_id];
     }
 }
 
@@ -1204,9 +1329,17 @@ void Sdr_CW_Demod(const Sdr_IQ_Data *data, float *audio)
     arm_biquad_cascade_df1_f32(&s_lpf, audio, audio, data->size);
     arm_biquad_cascade_df1_f32(&s_hpf, audio, audio, data->size);
 
+    float power;
+    arm_power_f32(audio, data->size, &power);
+    cw_level_update(power / (float)data->size);
+
+    if (s_peak_cfg.on) {
+        arm_biquad_cascade_df1_f32(&s_peak, audio, audio, data->size);
+    }
+
     /* Squelch metric: tone peak of the band-limited audio vs the noise floor.
-     * Taken after the IIR so a signal anywhere in the wide FIR passband does
-     * not open the squelch. */
+     * Taken after the IIR and CW peak so a signal anywhere in the wide FIR
+     * passband does not open the squelch. */
     float peak = 0.0f;
     for (uint32_t n = 0; n < data->size; ++n) {
         float mag = fabsf(audio[n]);
@@ -1219,10 +1352,6 @@ void Sdr_CW_Demod(const Sdr_IQ_Data *data, float *audio)
     } else {
         s_signal_metric = 0.0f;
     }
-
-    float power;
-    arm_power_f32(audio, data->size, &power);
-    cw_level_update(power / (float)data->size);
 }
 
 float Sdr_CW_GetSignalMetric(void)

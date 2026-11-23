@@ -20,6 +20,8 @@
  *                  (same packing as the base-block RX filter)
  *   idx 1, 0x4104  CESSB: bit0 = enable, bits 8..15 = level in 0.1 dB
  *                  (0..60, clamped)
+ *   idx 2, 0x4108  CW peak: bit0 = enable, bits 8..15 = Q in 0.1
+ *                  (10..100, clamped).  Default: enabled, Q = 4.
  *
  * The command block is ignored until the magic matches; the magic write must
  * come first. The page is write-only, so the transport read path is untouched.

@@ -19,6 +19,11 @@ typedef enum {
 #define SDR_CW_SPEED_WPM_MIN 5u
 #define SDR_CW_SPEED_WPM_MAX 50u
 
+/* CW receive peaking filter around the sidetone.  Q sets the bandwidth; the
+ * peak gain follows the design formula and is clamped by the bounds below. */
+#define SDR_CW_PEAK_Q_MIN 1.0f
+#define SDR_CW_PEAK_Q_MAX 10.0f
+
 void Sdr_CW_Init(void);
 
 /* Keyer configuration from the host (cmd33). Speed is clamped to 5..50 WPM;
@@ -33,6 +38,12 @@ void Sdr_CW_SetTraining(bool training);
  * element (0..1000 ms), dash_ratio_x10 is the dah/dot duration ratio in tenths
  * (25..45 = 2.5..4.5). Both are clamped to those bounds. */
 void Sdr_CW_SetQskTimeAndRatio(uint32_t qsk_ms, uint32_t dash_ratio_x10);
+
+/* RX peaking filter on the demodulated CW audio, centred on the key tone.
+ * Enabled by default with Q = 4.  Q is clamped to SDR_CW_PEAK_Q_MIN/MAX; the
+ * coefficients are designed in task context and applied at the next block
+ * boundary. */
+void Sdr_CW_SetPeak(bool on, float q);
 
 /* One keyer tick per codec block, called from the codec block callback before
  * the RX/TX branch: advances the 48 kHz envelope timeline. Returns a pointer to
