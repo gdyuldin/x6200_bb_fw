@@ -740,9 +740,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         App_RadioRfPath_SetFreq(App_RadioState_GetRxFreq());
         Drv_Codec_Start();
 
-        // PF2
-        Bsp_Gpio_Write((BspPin){RF_PA_RELAY_2_GPIO_Port, RF_PA_RELAY_2_Pin}, GPIO_PIN_SET);
         // PB4
+        Bsp_Board_SetPAPwr(false);
+        // PF2
         Bsp_Board_SetPABias(false);
         // PB5
         Bsp_Gpio_Write((BspPin){T_R_RELAY_2_GPIO_Port, T_R_RELAY_2_Pin}, GPIO_PIN_RESET);
@@ -790,17 +790,15 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         // PF14
         Bsp_Board_SetAccTrx(true);
         // PB5
-        // No TX on reset
         Bsp_Gpio_Write((BspPin){T_R_RELAY_2_GPIO_Port, T_R_RELAY_2_Pin}, GPIO_PIN_SET);
         // PF4
         Bsp_Board_SetTxRelay(true);
         // PF5
         Bsp_Board_ConnectRxADC(false);
         // PB4
-        Bsp_Board_SetPABias(true);
+        Bsp_Board_SetPAPwr(true);
         // PF2
-        // No TX on set
-        Bsp_Gpio_Write((BspPin){RF_PA_RELAY_2_GPIO_Port, RF_PA_RELAY_2_Pin}, GPIO_PIN_RESET);
+        Bsp_Board_SetPABias(true);
 
         /* FPGA last: the analog/relay path is already in TX when the bus asks
          * the FPGA to accept TX I/Q on its next tick. SetTxActive also drops

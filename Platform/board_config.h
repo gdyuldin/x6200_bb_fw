@@ -68,8 +68,8 @@
 #define BOARD_PACK_LOW_RELEASE_MV        7000u
 #define BOARD_SOC_LOW_D_PCT              50u
 #define BOARD_SOC_LOW_RELEASE_D_PCT      60u
-#define BOARD_PA_TEMP_HIGH_MC            80000
-#define BOARD_PA_TEMP_HIGH_RELEASE_MC    75000
+#define BOARD_PA_TEMP_HIGH_MC            90000
+#define BOARD_PA_TEMP_HIGH_RELEASE_MC    85000
 /*
  * Open-loop PA bias temperature compensation. The correction is zero at
  * BOARD_PA_BIAS_TEMP_REF_MC and only ever lowers bias, on both the drive and

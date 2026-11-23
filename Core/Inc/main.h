@@ -75,8 +75,8 @@ void Error_Handler(void);
 #define FPGA_DATA_0_GPIO_Port GPIOE
 #define USART1_RX_Pin GPIO_PIN_7
 #define USART1_RX_GPIO_Port GPIOB
-#define PA_BIAS_EN_Pin GPIO_PIN_4
-#define PA_BIAS_EN_GPIO_Port GPIOB
+#define PA_PWR_EN_Pin GPIO_PIN_4
+#define PA_PWR_EN_GPIO_Port GPIOB
 #define USART2_TX_Pin GPIO_PIN_5
 #define USART2_TX_GPIO_Port GPIOD
 #define I2S3_SD_Pin GPIO_PIN_12
@@ -107,8 +107,8 @@ void Error_Handler(void);
 #define I2C2_SCL_GPIO_Port GPIOF
 #define I2C2_SDA_Pin GPIO_PIN_0
 #define I2C2_SDA_GPIO_Port GPIOF
-#define RF_PA_RELAY_2_Pin GPIO_PIN_2
-#define RF_PA_RELAY_2_GPIO_Port GPIOF
+#define PA_BIAS_EN_Pin GPIO_PIN_2
+#define PA_BIAS_EN_GPIO_Port GPIOF
 #define BOARD_DETECT_0_Pin GPIO_PIN_6
 #define BOARD_DETECT_0_GPIO_Port GPIOF
 #define RF_TX_RELAY_Pin GPIO_PIN_4

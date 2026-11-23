@@ -54,9 +54,13 @@ void Bsp_Board_SetAccTrx(bool on) {
                    on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
+void Bsp_Board_SetPAPwr(bool on) {
+    Bsp_Gpio_Write((BspPin){PA_PWR_EN_GPIO_Port, PA_PWR_EN_Pin},
+                   on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+}
 void Bsp_Board_SetPABias(bool on) {
     Bsp_Gpio_Write((BspPin){PA_BIAS_EN_GPIO_Port, PA_BIAS_EN_Pin},
-                   on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                   on ? GPIO_PIN_RESET : GPIO_PIN_SET);
 }
 
 void Bsp_Board_ConnectRxADC(bool on) {

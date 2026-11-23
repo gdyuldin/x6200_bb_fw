@@ -22,7 +22,10 @@ void Bsp_Board_SetStatusLedRed(bool on);
 /* Control ACC TRX pin for external PA */
 void Bsp_Board_SetAccTrx(bool on);
 
-/* Enable PA biases (turn transistors ON) */
+/* Enable PA power */
+void Bsp_Board_SetPAPwr(bool on);
+
+/* Enable PA biases */
 void Bsp_Board_SetPABias(bool on);
 
 /* Connect RF ADC */

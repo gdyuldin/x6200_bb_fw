@@ -56,7 +56,7 @@ void MX_GPIO_Init(void)
                           |FPGA_DATA_7_Pin|FPGA_STROBE_1_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, PA_BIAS_EN_Pin|T_R_RELAY_2_Pin|CODEC_RESET_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, PA_PWR_EN_Pin|T_R_RELAY_2_Pin|CODEC_RESET_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOG, GPIO_PIN_13, GPIO_PIN_SET);
@@ -65,7 +65,7 @@ void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOH, AUDIO_OUT_EN_Pin|AUDIO_OUT_ATT_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOF, RF_PA_RELAY_2_Pin|RF_TX_RELAY_Pin|RF_RX_EN_Pin|ACC_TRX_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOF, PA_BIAS_EN_Pin|RF_TX_RELAY_Pin|RF_RX_EN_Pin|ACC_TRX_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOE, STATUS_LED_GREEN_Pin|STATUS_LED_RED_Pin, GPIO_PIN_SET);
@@ -127,8 +127,8 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_MEDIUM;
   HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : PA_BIAS_EN_Pin T_R_RELAY_2_Pin CODEC_RESET_Pin */
-  GPIO_InitStruct.Pin = PA_BIAS_EN_Pin|T_R_RELAY_2_Pin|CODEC_RESET_Pin;
+  /*Configure GPIO pins : PA_PWR_EN_Pin T_R_RELAY_2_Pin CODEC_RESET_Pin */
+  GPIO_InitStruct.Pin = PA_PWR_EN_Pin|T_R_RELAY_2_Pin|CODEC_RESET_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -166,8 +166,8 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF5_SPI1;
   HAL_GPIO_Init(GPIOC, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : RF_PA_RELAY_2_Pin RF_TX_RELAY_Pin RF_RX_EN_Pin LINUX_POWER_Pin */
-  GPIO_InitStruct.Pin = RF_PA_RELAY_2_Pin|RF_TX_RELAY_Pin|RF_RX_EN_Pin|LINUX_POWER_Pin;
+  /*Configure GPIO pins : PA_BIAS_EN_Pin RF_TX_RELAY_Pin RF_RX_EN_Pin LINUX_POWER_Pin */
+  GPIO_InitStruct.Pin = PA_BIAS_EN_Pin|RF_TX_RELAY_Pin|RF_RX_EN_Pin|LINUX_POWER_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
