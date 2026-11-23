@@ -82,6 +82,7 @@ keyer, RIT/XIT, ATU, смещение PA, split, диктофон, сканир�
 | [docs/protection.md](docs/protection.md) | Защиты по температуре, напряжению, КСВ и мощности |
 | [docs/calibration.md](docs/calibration.md) | Консольные режимы калибровки и порядок их запуска |
 | [docs/host-protocol.md](docs/host-protocol.md) | Хостовый протокол I2C, карта регистров и как добавить элемент управления |
+| [docs/custom-audio-protocol.md](docs/custom-audio-protocol.md) | Опциональный аудиопоток хоста по телеметрийному UART |
 | [docs/developer.md](docs/developer.md) | Структура репозитория, сборка и точки расширения |
 | [docs/design-notes.md](docs/design-notes.md) | Почему прошивка устроена именно так: решения и их причины |
 | [docs/roadmap.md](docs/roadmap.md) | Будущие идеи и предложения, открытые для сообщества |

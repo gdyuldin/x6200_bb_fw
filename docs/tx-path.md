@@ -69,6 +69,12 @@ The routing is fixed when the transmission starts and is not re-arranged while
 transmitting. The microphone pre-conditioning and equalizer apply only to the
 microphone input; the host and USB line-ins bypass them.
 
+When the optional host audio stream is enabled (see
+[custom-audio-protocol.md](custom-audio-protocol.md)), a host `TXIN` frame
+replaces the modulator audio for any source that carries it, and the microphone
+is carried to the host as a `MIC` frame after its equalizer but before the
+transmit preamp and compressor.
+
 ## Microphone equalizer
 
 The microphone path has a five-band peaking equalizer. It runs after the fixed

@@ -85,6 +85,12 @@ voice/CW signals:
 - **Squelch** — mutes the audio when no signal is present, with hysteresis and a
   smooth gain ramp so mute/unmute does not click.
 
+When the optional host audio stream is enabled (see
+[custom-audio-protocol.md](custom-audio-protocol.md)), the demodulated 24 kHz
+audio is tapped before these voice-oriented blocks and carried to the host as a
+`DEMOD` frame, and a host `PLAY` frame can drive the speaker in place of the
+local audio. WFM, which runs at 48 kHz outside the common chain, is not tapped.
+
 ## Signal strength
 
 The signal-strength value reported to the host depends on the mode group:

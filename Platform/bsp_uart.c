@@ -8,7 +8,10 @@
 
 #define BSP_AUX_DMA_SIZE  256u
 #define BSP_AUX_DMA_MASK  (BSP_AUX_DMA_SIZE - 1u)
-#define BSP_AUX_RING_SIZE 128u
+/* The host data plane can run at the link rate in the host direction, so the
+ * ring must bridge the gap between main-loop drains: a few KB cover tens of ms
+ * of scheduling slack without dropping bytes. */
+#define BSP_AUX_RING_SIZE 4096u
 #define BSP_AUX_RING_MASK (BSP_AUX_RING_SIZE - 1u)
 #define BSP_DBG_RING_SIZE 128u
 #define BSP_DBG_RING_MASK (BSP_DBG_RING_SIZE - 1u)

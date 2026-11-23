@@ -80,6 +80,7 @@ recorder, SWR scan and charger — is supported.
 | [docs/protection.md](docs/protection.md) | Temperature, voltage, VSWR and power protections |
 | [docs/calibration.md](docs/calibration.md) | Console calibration modes and how to run them |
 | [docs/host-protocol.md](docs/host-protocol.md) | Host I2C protocol, register map and how to add a control |
+| [docs/custom-audio-protocol.md](docs/custom-audio-protocol.md) | Optional host audio stream over the telemetry UART |
 | [docs/developer.md](docs/developer.md) | Repository layout, building and where to extend |
 | [docs/design-notes.md](docs/design-notes.md) | Why the firmware is built this way: decisions and their reasoning |
 | [docs/roadmap.md](docs/roadmap.md) | Future ideas and proposals open to contributors |

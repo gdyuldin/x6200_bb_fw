@@ -23,6 +23,10 @@ The write and read hooks run in the I2C interrupt, so they only copy bytes and
 latch flags. Blocking work (saving calibration, power-off, entering the
 bootloader) is deferred to the main loop through the scheduler.
 
+The I2C link carries only control. The telemetry and the optional host audio
+stream travel on a separate USART2 data link; see
+[custom-audio-protocol.md](custom-audio-protocol.md).
+
 ## Base register map
 
 ### Read
@@ -92,15 +96,29 @@ decoded as enabled with a negative gain.
 ## Extended page
 
 The base map has no spare room for new controls, so the firmware adds a separate
-page for commands the base protocol does not carry. The page is **write-only**:
-nothing is read back from it. It lives outside the base ranges so the two never
-collide.
+page for commands the base protocol does not carry. The command area is
+**write-only**; a small read-only capability block sits at the front of the page.
+It lives outside the base ranges so the two never collide.
 
 | Range | Contents |
 |---|---|
 | `0x4000..0x4007` | magic string `R2RFE_FW`, opens the page |
-| `0x4008` | layout version, 32-bit |
+| `0x4008..0x4017` | read-only capability block, readable with the page closed |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
+
+The capability block is four 32-bit words, always readable and not gated by the
+magic:
+
+| Address | Contents |
+|---|---|
+| `0x4008` | layout version |
+| `0x400C` | capabilities word |
+| `0x4010` | host audio sample rate (Hz) |
+| `0x4014` | host audio samples per frame |
+
+The capabilities word packs the stream protocol version in bits 0..7 and the
+capability bits in bits 8..31; see
+[custom-audio-protocol.md](custom-audio-protocol.md) for the fields.
 
 Current extended-page commands:
 
@@ -109,6 +127,8 @@ Current extended-page commands:
 | `0x4100` | TX filter: bits 31..16 = HPF edge (Hz), bits 15..0 = LPF edge (Hz), same packing as the base-block RX filter |
 | `0x4104` | CESSB: bit 0 = enable, bits 8..15 = level in 0.1 dB (0..60, clamped) |
 | `0x4108` | CW peak: bit 0 = enable, bits 8..15 = Q in 0.1 (10..100, clamped). Default: enabled, Q = 2 |
+| `0x410C` | stream framing: 0 = default, 1 = custom (host audio stream) |
+| `0x4110` | host audio routes: bit mask of `DEMOD`/`PLAY`/`MIC`/`TXIN` |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
