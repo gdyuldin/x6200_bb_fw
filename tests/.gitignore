@@ -1,3 +1,4 @@
 test_nvram
 test_hm_key
 test_pca9535
+test_cobs
