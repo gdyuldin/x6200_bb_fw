@@ -1,30 +1,42 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
-#include "drv_codec.h"
+#include <arm_math.h>
 
-/* Audio-rate resampling for the RX/TX path */
+#include "drv_codec.h"
+#include "sdr_halfband_decim.h"
 
 #define SDR_AUDIO_BLOCK_24K (DRV_CODEC_BLOCK_FRAMES / 2u)
 #define SDR_AUDIO_BLOCK_12K (DRV_CODEC_BLOCK_FRAMES / 4u)
 
-void Sdr_AudioResample_Init(void);
+/* In float samples, one buffer per instance. */
+#define SDR_AUDIO_DECIM_48_STATE_LEN  106u
+#define SDR_AUDIO_INTERP_24_STATE_LEN 49u
+#define SDR_AUDIO_INTERP_12_STATE_LEN 35u
 
-void Sdr_AudioResample_Reset(void);
+typedef struct {
+    SdrHalfbandDecim hb;
+    volatile bool    reset_pending;
+} SdrAudioDecim;
 
-uint32_t Sdr_Audio_Decimate_48_24(const float *in, uint32_t in_size, float *out);
+typedef struct {
+    arm_fir_interpolate_instance_f32 fir;
+    float32_t                       *state;
+    uint32_t                         state_len;
+    uint32_t                         block_size;
+    volatile bool                    reset_pending;
+} SdrAudioInterp;
 
-/* Second 48 -> 24 kHz decimator with its own state, for the host microphone
- * stream, which carries a different signal than the local receive path. Same
- * contract as Sdr_Audio_Decimate_48_24; the two must not share an instance. */
-uint32_t Sdr_Audio_Decimate_48_24_Mic(const float *in, uint32_t in_size, float *out);
+/* 48 -> 24 kHz half-band decimator. */
+void Sdr_Audio_Decim_Init(SdrAudioDecim *d, float32_t *state);
+void Sdr_Audio_Decim_Reset(SdrAudioDecim *d);
+uint32_t Sdr_Audio_Decim_Process(SdrAudioDecim *d, const float *in,
+                                 uint32_t in_size, float *out);
 
-uint32_t Sdr_Audio_Interpolate_12_To_24(const float *in, uint32_t in_size, float *out);
-uint32_t Sdr_Audio_Interpolate_24_To_48(const float *in, uint32_t in_size, float *out);
-
-/* Second 24 -> 48 kHz interpolator with its own state, for a stream that runs
- * alongside the local receive path (the host playback route). Same contract as
- * Sdr_Audio_Interpolate_24_To_48; the two must not share an instance. */
-uint32_t Sdr_Audio_Interpolate_24_To_48_Play(const float *in, uint32_t in_size,
-                                             float *out);
+void Sdr_Audio_Interp_Init24To48(SdrAudioInterp *r, float32_t *state);
+void Sdr_Audio_Interp_Init12To24(SdrAudioInterp *r, float32_t *state);
+void Sdr_Audio_Interp_Reset(SdrAudioInterp *r);
+uint32_t Sdr_Audio_Interp_Process(SdrAudioInterp *r, const float *in,
+                                  uint32_t in_size, float *out);

@@ -140,6 +140,16 @@ static float    s_demod_raw[SDR_RX_AUDIO_BLOCK_MAX] __attribute__((aligned(32)))
 static float    s_audio24[SDR_AUDIO_BLOCK_24K] __attribute__((aligned(32)));
 static float    s_audio48[DRV_CODEC_BLOCK_FRAMES] __attribute__((aligned(32)));
 
+static SdrAudioDecim  s_decim_48_24;
+static float          s_decim_48_24_state[SDR_AUDIO_DECIM_48_STATE_LEN]
+    __attribute__((aligned(32)));
+static SdrAudioInterp s_interp_12_24;
+static float          s_interp_12_24_state[SDR_AUDIO_INTERP_12_STATE_LEN]
+    __attribute__((aligned(32)));
+static SdrAudioInterp s_interp_24_48;
+static float          s_interp_24_48_state[SDR_AUDIO_INTERP_24_STATE_LEN]
+    __attribute__((aligned(32)));
+
 static SdrModulation s_mode = SDR_MOD_LSB;
 
 static SdrRxAudioTapFn s_audio_tap;
@@ -288,7 +298,9 @@ static void rx_cfg_commit(const SdrRxCfg *cfg) {
 
     s_mode = cfg->rx_mode;
     if (mode_changed || fftdec_changed) {
-        Sdr_AudioResample_Reset();
+        Sdr_Audio_Decim_Reset(&s_decim_48_24);
+        Sdr_Audio_Interp_Reset(&s_interp_12_24);
+        Sdr_Audio_Interp_Reset(&s_interp_24_48);
         apply_resample_config(cfg->rx_mode, cfg->fftdec);
     }
     App_Event_NotifyRxCfg(&s_rx_cfg);
@@ -445,6 +457,10 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
 }
 
 void Sdr_Rx_Init(void) {
+    Sdr_Audio_Decim_Init(&s_decim_48_24, s_decim_48_24_state);
+    Sdr_Audio_Interp_Init12To24(&s_interp_12_24, s_interp_12_24_state);
+    Sdr_Audio_Interp_Init24To48(&s_interp_24_48, s_interp_24_48_state);
+
     iq_data        = Drv_Fpga_GetRawWindow();
     s_iq_started   = false;
     s_raw_gen_seen = Drv_Fpga_GetRawGeneration();
@@ -544,12 +560,12 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
                 audio_demod = s_demod_raw;
                 audio_demod_size = decim_data.size;
             } else if (plan->pre == SDR_RX_AUDIO_PRE_DECIM_48_24) {
-                audio_demod_size = Sdr_Audio_Decimate_48_24(
-                    s_demod_raw, decim_data.size, s_audio24);
+                audio_demod_size = Sdr_Audio_Decim_Process(
+                    &s_decim_48_24, s_demod_raw, decim_data.size, s_audio24);
                 audio_demod = s_audio24;
             } else if (plan->pre == SDR_RX_AUDIO_PRE_INTERP_12_24) {
-                audio_demod_size = Sdr_Audio_Interpolate_12_To_24(
-                    s_demod_raw, decim_data.size, s_audio24);
+                audio_demod_size = Sdr_Audio_Interp_Process(
+                    &s_interp_12_24, s_demod_raw, decim_data.size, s_audio24);
                 audio_demod = s_audio24;
             }
 
@@ -559,8 +575,9 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
                 }
                 rx_audio_process(audio_demod, audio_demod_size, s_mode);
                 if (plan->post == SDR_RX_AUDIO_POST_INTERP_24_48) {
-                    audio_size = Sdr_Audio_Interpolate_24_To_48(
-                        audio_demod, audio_demod_size, s_audio48);
+                    audio_size = Sdr_Audio_Interp_Process(
+                        &s_interp_24_48, audio_demod, audio_demod_size,
+                        s_audio48);
                     audio_out = s_audio48;
                 } else {
                     audio_out = audio_demod;

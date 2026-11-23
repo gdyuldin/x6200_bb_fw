@@ -176,6 +176,16 @@ static int16_t s_txin_i16[SDR_AUDIO_BLOCK_24K];
 static float   s_txin_f24[SDR_AUDIO_BLOCK_24K];
 static float   s_txin_48[DRV_CODEC_BLOCK_FRAMES];
 
+static SdrAudioDecim  s_mic_decim;
+static float          s_mic_decim_state[SDR_AUDIO_DECIM_48_STATE_LEN]
+    __attribute__((aligned(32)));
+static SdrAudioInterp s_txin_interp;
+static float          s_txin_interp_state[SDR_AUDIO_INTERP_24_STATE_LEN]
+    __attribute__((aligned(32)));
+static SdrAudioInterp s_play_interp;
+static float          s_play_interp_state[SDR_AUDIO_INTERP_24_STATE_LEN]
+    __attribute__((aligned(32)));
+
 /* Clamp a normalized float sample to int16 with symmetric full scale. */
 static int16_t audio_f32_to_i16(float v) {
     float s = v * 32767.0f;
@@ -276,8 +286,8 @@ static void radio_mic_tap(const float *mic48, bool mic_active) {
 
     /* The raw microphone, without the local modulation preamp, so a host codec
      * that feeds it back through the transmit chain does not clip. */
-    if (Sdr_Audio_Decimate_48_24_Mic(mic48, DRV_CODEC_BLOCK_FRAMES,
-                                     s_mic.f24) != SDR_AUDIO_BLOCK_24K) {
+    if (Sdr_Audio_Decim_Process(&s_mic_decim, mic48, DRV_CODEC_BLOCK_FRAMES,
+                                s_mic.f24) != SDR_AUDIO_BLOCK_24K) {
         return;
     }
     if (s_mic.acc_len + SDR_AUDIO_BLOCK_24K > APP_STREAM_FRAME_SAMPLES) {
@@ -303,8 +313,8 @@ static void radio_txin_inject(float *in_audio, unsigned n_samples) {
         for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
             s_txin_f24[k] = (float)s_txin_i16[k] * (1.0f / 32768.0f);
         }
-        Sdr_Audio_Interpolate_24_To_48(s_txin_f24, SDR_AUDIO_BLOCK_24K,
-                                       s_txin_48);
+        Sdr_Audio_Interp_Process(&s_txin_interp, s_txin_f24,
+                                 SDR_AUDIO_BLOCK_24K, s_txin_48);
         for (unsigned i = 0u; i < n_samples; i++) {
             in_audio[i] = s_txin_48[i];
         }
@@ -325,7 +335,8 @@ static bool radio_play_fetch(float *out48) {
     for (uint32_t k = 0u; k < SDR_AUDIO_BLOCK_24K; k++) {
         s_play_f24[k] = (float)s_play_i16[k] * (1.0f / 32768.0f);
     }
-    Sdr_Audio_Interpolate_24_To_48_Play(s_play_f24, SDR_AUDIO_BLOCK_24K, out48);
+    Sdr_Audio_Interp_Process(&s_play_interp, s_play_f24, SDR_AUDIO_BLOCK_24K,
+                             out48);
     return true;
 }
 
@@ -902,7 +913,9 @@ int App_Radio_Init(void) {
     Sdr_AGC_Init();
     Sdr_NR_Init();
     Sdr_NB_Init();
-    Sdr_AudioResample_Init();
+    Sdr_Audio_Decim_Init(&s_mic_decim, s_mic_decim_state);
+    Sdr_Audio_Interp_Init24To48(&s_txin_interp, s_txin_interp_state);
+    Sdr_Audio_Interp_Init24To48(&s_play_interp, s_play_interp_state);
     Sdr_AudioEq_Init();
     Sdr_Notch_Init();
     Sdr_Rx_Init();
@@ -1065,6 +1078,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         App_Radio_ApplyAudioConfig();
     }
     if (from != radio_mode) {
+        Sdr_Audio_Decim_Reset(&s_mic_decim);
+        Sdr_Audio_Interp_Reset(&s_txin_interp);
+        Sdr_Audio_Interp_Reset(&s_play_interp);
         App_Event_NotifyRxTx(radio_mode);
         if (radio_mode == APP_RADIO_MODE_RX) {
             Sdr_AGC_ResetStats();

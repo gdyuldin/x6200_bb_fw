@@ -141,7 +141,6 @@ static void on_rx_tx(const AppEventRxTxEvent *evt, void *user) {
         Bsp_Irq_RestoreLow(key);
     }
     s_state.radio_mode = evt->mode;
-    Sdr_AudioResample_Reset();
 }
 
 void Sdr_Tx_Init(void)
