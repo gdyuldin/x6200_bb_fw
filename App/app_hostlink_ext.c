@@ -53,11 +53,11 @@ static const uint32_t s_caps_words[HOSTLINK_EXT_READ_WORDS] = {
 
 static uint8_t           s_magic_rx[HOSTLINK_EXT_MAGIC_LEN] BSP_RAM_D1_BSS;
 static uint32_t          s_version_rx;
-static uint32_t          s_knobs_rx[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
-static uint32_t          s_knobs_shadow[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
+static uint32_t          s_cmd_words_rx[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
+static uint32_t          s_cmd_words_shadow[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_magic_dirty;
 static volatile bool     s_version_dirty;
-static volatile bool     s_knobs_dirty;
+static volatile bool     s_cmd_words_dirty;
 static uint32_t          s_version;
 static bool              s_ext_active;
 
@@ -67,8 +67,7 @@ static void hostlink_ext_cw_peak(uint32_t value);
 static void hostlink_ext_stream(uint32_t value);
 static void hostlink_ext_audio(uint32_t value);
 
-/* NULL = command not handled yet; fill in as support is added. */
-static void (*const s_knob_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
+static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
     [HOSTLINK_EXT_CMD_IDX_CESSB]     = hostlink_ext_cessb,
     [HOSTLINK_EXT_CMD_IDX_CW_PEAK]   = hostlink_ext_cw_peak,
@@ -105,12 +104,12 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
 
     if (reg >= HOSTLINK_EXT_CMD_ADDR &&
         reg < HOSTLINK_EXT_CMD_ADDR + HOSTLINK_EXT_CMD_BYTES) {
-        uint8_t *cmd = (uint8_t *)s_knobs_rx;
+        uint8_t *cmd = (uint8_t *)s_cmd_words_rx;
         for (size_t i = 0; i < len; ++i) {
             cmd[(size_t)(reg - HOSTLINK_EXT_CMD_ADDR + i) %
                 HOSTLINK_EXT_CMD_BYTES] = data[i];
         }
-        s_knobs_dirty = true;
+        s_cmd_words_dirty = true;
         App_Scheduler_Notify(APP_SCHED_EV_HOSTLINK_EXT);
         return true;
     }
@@ -231,34 +230,34 @@ static void hostlink_ext_task(void) {
         }
     }
 
-    if (s_knobs_dirty) {
+    if (s_cmd_words_dirty) {
         uint32_t snapshot[HOSTLINK_EXT_CMD_WORDS];
         uint32_t basepri = Bsp_Irq_SaveLow();
-        memcpy(snapshot, s_knobs_rx, sizeof(snapshot));
-        s_knobs_dirty = false;
+        memcpy(snapshot, s_cmd_words_rx, sizeof(snapshot));
+        s_cmd_words_dirty = false;
         Bsp_Irq_RestoreLow(basepri);
 
         for (uint32_t i = 0; i < HOSTLINK_EXT_CMD_WORDS; ++i) {
-            if (snapshot[i] == s_knobs_shadow[i]) {
+            if (snapshot[i] == s_cmd_words_shadow[i]) {
                 continue;
             }
-            s_knobs_shadow[i] = snapshot[i];
+            s_cmd_words_shadow[i] = snapshot[i];
             if (!s_ext_active) {
                 LOG_DEBUG("ext cmd[%u] ignored, page closed", (unsigned)i);
                 continue;
             }
-            if (s_knob_handlers[i] != 0) {
-                s_knob_handlers[i](snapshot[i]);
+            if (s_cmd_handlers[i] != 0) {
+                s_cmd_handlers[i](snapshot[i]);
             }
         }
     }
 }
 
 int App_HostLinkExt_Init(void) {
-    memset(s_knobs_shadow, 0xFF, sizeof(s_knobs_shadow));
+    memset(s_cmd_words_shadow, 0xFF, sizeof(s_cmd_words_shadow));
     s_magic_dirty   = false;
     s_version_dirty = false;
-    s_knobs_dirty   = false;
+    s_cmd_words_dirty   = false;
     s_version       = 0u;
     s_ext_active    = false;
 

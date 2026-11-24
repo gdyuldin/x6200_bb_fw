@@ -111,9 +111,6 @@ static void app_init(void) {
     App_Console_Init();
 #endif
     App_Housekeeping_Init();
-
-    // Check PG13 for unlock FPGA
-    // Bsp_Gpio_Write((BspPin){GPIOG, GPIO_PIN_13}, GPIO_PIN_RESET);
 }
 
 void App_Main(void) {
