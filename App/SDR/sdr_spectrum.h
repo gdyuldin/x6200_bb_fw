@@ -4,9 +4,19 @@
 
 #include "sdr_common.h"
 
-/* Spectrum path configuration. The FFT size is also the telemetry bin count. */
-#define SDR_SPECTRUM_FFT_SIZE   512u
-#define SDR_SPECTRUM_PERIOD_MS  40u
+/* Spectrum path configuration. The FFT size is selectable at runtime; the
+ * accumulation and output buffers are sized for the maximum. Both sizes are
+ * powers of two, which the display's circular bin mapping relies on. */
+#define SDR_SPECTRUM_FFT_SIZE_512  512u
+#define SDR_SPECTRUM_FFT_SIZE_1024 1024u
+#define SDR_SPECTRUM_FFT_SIZE_MAX  1024u
+#define SDR_SPECTRUM_PERIOD_MS     40u
+
+/* Bin count the noise-floor estimator always runs on, independent of the FFT
+ * size: at a larger FFT the spectrum is fed to it decimated, so the sliding
+ * window length and its statistical bias stay the ones the calibration was
+ * measured with. */
+#define SDR_SPECTRUM_NOISE_BINS 512u
 
 /* Maximum number of decimation-by-2 stages the spectrum zoom cascade can run;
  * the zoom exponent (host fftzoomcw) is clamped to this. */
@@ -16,7 +26,7 @@
  * The minimum 32-bin power window inside the central 5%..95% span is taken as
  * the noise reference and scaled to the demodulation passband. */
 #define SDR_SPECTRUM_NOISE_WINDOW_BINS 32u
-#define SDR_SPECTRUM_NOISE_EDGE_BINS   26u /* ~5% of SDR_SPECTRUM_FFT_SIZE */
+#define SDR_SPECTRUM_NOISE_EDGE_BINS   26u /* ~5% of SDR_SPECTRUM_NOISE_BINS */
 #define SDR_SPECTRUM_NOISE_AVG_TAU_S   1.0f
 #define SDR_SPECTRUM_NOISE_SKIP_FRAMES 1u
 /* Frames to skip after a retune: the front end and passband change, so the
@@ -36,6 +46,18 @@ void Sdr_Spectrum_SetFftdec(uint8_t fftdec);
  * CW/CWR modulations; ignored in TX and other modulations. */
 void Sdr_Spectrum_SetFftzoomcw(uint8_t n);
 void Sdr_Spectrum_SetFilter(int32_t low_hz, int32_t high_hz);
+
+/* Select the display FFT size (SDR_SPECTRUM_FFT_SIZE_512 or _1024); any other
+ * value is rejected with -1. Regenerates the window and FFT tables and resets
+ * the accumulation and the noise statistics for the new size; leaves the zoom
+ * cascade alone, since the input rate is unchanged. Main-loop context only. */
+int  Sdr_Spectrum_SetFftSize(uint16_t n);
+uint16_t Sdr_Spectrum_Get_Fft_Size(void);
+
+/* Exponents the display bandwidth was last built with:
+ * bandwidth = BOARD_AUDIO_SAMPLE_RATE_HZ * DRV_FPGA_SAMPLES_PER_TICK_BASE >>
+ * Sdr_Spectrum_Get_Bw_Exp(). */
+uint8_t Sdr_Spectrum_Get_Bw_Exp(void);
 
 /* Freeze the noise estimate for a short window after a retune, while the front
  * end and the passband settle. Call from the state-apply path (main loop). */

@@ -13,14 +13,14 @@ stream is opt-in per boot.
 
 | Plane | Link | Role |
 |---|---|---|
-| Control | I2C (7-bit address `0x72`) | capability discovery, stream mode, audio enable |
+| Control | I2C (7-bit address `0x72`) | version discovery, stream mode, audio enable |
 | Data | USART2, in the host direction | telemetry and audio |
 
 The control plane carries every command and flag; the data stream carries no
 commands, acknowledgements or retries. See [host-protocol.md](host-protocol.md)
 for the base I2C register map.
 
-## Capability discovery
+## Version and format discovery
 
 The custom stream lives in the extended I2C page. Unlike the command words,
 these registers are readable **before** the page is opened, so a host can
@@ -29,26 +29,27 @@ discover support first:
 | Address | Size | Contents |
 |---|---|---|
 | `0x4008` | 4 B | layout version, 32-bit little-endian |
-| `0x400C` | 4 B | capabilities word (see below) |
-| `0x4010` | 4 B | audio sample rate in Hz |
-| `0x4014` | 4 B | samples per audio frame |
+| `0x400C` | 4 B | audio sample rate in Hz |
+| `0x4010` | 4 B | samples per audio frame |
 
-The capabilities word packs:
+The layout version is the single compatibility gate. It is advertised by the
+firmware and only read by the host; the host never writes it. The value a host
+accepts is fixed when the host and firmware are released as a pair:
 
-| Bits | Field |
-|---|---|
-| `0..7` | protocol version |
-| `8` | custom stream supported |
-| `9` | host audio supported |
-| `10` | selectable demod tap point |
-| `11..31` | reserved |
+- reading `0` means the extended page is absent (OEM or an older build): stay on
+  the default stream and change nothing;
+- reading the version the host was built for means every feature in this
+  document is available;
+- reading any other value means the host must not use the page.
 
-A host that does not see the "custom stream" bit, or does not see a supported
-layout version, must stay on the default stream and not change anything.
+There are no per-feature capability bits: the version number alone decides what a
+host may use, so a host hardcodes the feature set of the version it was built
+against, and a new feature becomes usable only with a matching host/firmware
+pair.
 
 ## Enabling the custom stream
 
-1. Read the layout version and capabilities. If unsupported, stop here.
+1. Read the layout version. If unsupported, stop here.
 2. Open the extended page by writing the magic string (see
    [host-protocol.md](host-protocol.md)).
 3. Write `SET_STREAM` (command word index 3, address `0x410C`): field `0` =
@@ -74,7 +75,7 @@ back on the default stream and a host must discover and switch again.
 The custom stream uses COBS (consistent overhead byte stuffing) with a `0x00`
 frame delimiter. There is no length field: COBS delimits frames, and the host
 dispatches by frame type and size. The maximum frame payload is bounded by the
-protocol version.
+layout version.
 
 ```
 frame := cobs(payload) 0x00
@@ -102,7 +103,7 @@ Host to firmware:
 | `0x02` | `PLAY` | `seq:u8` + `s16le[N]` | `1 + 2N` |
 | `0x04` | `TXIN` | `seq:u8` + `s16le[N]` | `1 + 2N` |
 
-`N` is the samples-per-frame value read from `0x4014` (64 by default).
+`N` is the samples-per-frame value read from `0x4010` (64 by default).
 
 `seq` is a free-running 8-bit counter per direction; a host may use it to detect
 loss but must tolerate gaps and wrap.
@@ -123,7 +124,7 @@ next `frame_id`. Telemetry stays at its usual rate.
 
 ## Audio streams
 
-Audio is mono `int16`, little-endian, at the sample rate from `0x4010` (24 kHz by
+Audio is mono `int16`, little-endian, at the sample rate from `0x400C` (24 kHz by
 default), in frames of `N` samples. Host audio is selected by a route mask, one
 bit per signal, in `SET_AUDIO`:
 
@@ -183,7 +184,6 @@ rather than reporting it on the wire.
 
 ```
 read 0x4008 (layout version)
-read 0x400C (caps)
 if unsupported: stay on the default stream
 write 0x4000 (extended-page magic)
 write 0x410C (SET_STREAM = custom)
@@ -211,7 +211,7 @@ telemetry packet reassembles.
   retransmit.
 - On timeout with no custom telemetry, fall back to the default stream and treat
   the firmware as unswitched. Because there is no positive acknowledgement,
-  re-check the link by reading back the extended-page capabilities, and after
+  re-check the link by reading back the extended-page layout version, and after
   any firmware reboot repeat the enable sequence.
 - While the custom stream is active, do not run a second consumer of the same
   UART: the default-framed telemetry and the custom stream are mutually

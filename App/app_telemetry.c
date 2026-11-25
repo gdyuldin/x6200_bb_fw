@@ -14,6 +14,7 @@
 #include "bsp_board.h"
 #include "bsp_crc.h"
 #include "bsp_log.h"
+#include "bsp_memory.h"
 #include "drv_hm_key.h"
 #include "sdr_rx.h"
 #include "sdr_squelch.h"
@@ -21,12 +22,36 @@
 
 #define LOG_TAG "app.telemetry"
 
-_Static_assert(SDR_SPECTRUM_FFT_SIZE == TELEMETRY_FLOW_FFT_BINS,
-               "telemetry bins must match the FFT size");
+/* Report a skipped new-format packet at most this often (in spectrum frames);
+ * the condition is persistent, so repeating the warning each frame is noise. */
+#define APP_TELEMETRY_V1_WARN_FRAMES 250u
 
-static bool            s_tx;
+_Static_assert(TELEMETRY_FLOW_FFT_BINS <= SDR_SPECTRUM_FFT_SIZE_MAX,
+               "OEM telemetry bins must fit the spectrum buffer");
+_Static_assert(TELEMETRY_FLOW_V1_FFT_BINS == SDR_SPECTRUM_FFT_SIZE_MAX,
+               "new telemetry bins must match the maximum FFT size");
+
+/* Scalar fields shared by both packet layouts, computed once per frame. */
+typedef struct {
+    uint32_t flags;
+    int8_t   dbm;
+    uint8_t  tx_power;
+    uint8_t  vswr;
+    uint8_t  alc_level;
+    uint8_t  vext;
+    uint8_t  vbat;
+    int8_t   batcap;
+    int8_t   bat_temp;
+    uint32_t atu_params;
+    uint16_t shutdown_count;
+    uint32_t hkey;
+} TelemetryScalars;
+
+static bool             s_tx;
+static uint8_t          s_profile;
+static uint32_t         s_v1_skip_frames;
 static telemetry_flow_t s_flow;
-
+static telemetry_flow_v1_t s_flow_v1 BSP_RAM_D1_BSS_32;
 
 /* Scale a physical value to 0.1 units and clamp it to the packet byte. */
 static uint8_t clamp_tenths(float value) {
@@ -42,26 +67,26 @@ static uint8_t clamp_tenths(float value) {
     return (uint8_t)scaled;
 }
 
-static void fill_flow(void) {
-    AppProtectSnapshot   snap;
-    AppTxMonitorSnapshot tx;
-    const float          *db = Sdr_Spectrum_Get_Db();
-    uint32_t             flags = 0u;
-
-    App_Protect_GetSnapshot(&snap);
-    App_TxMonitor_GetSnapshot(&tx);
-
-    memset(&s_flow, 0, sizeof(s_flow));
-    s_flow.magic = TELEMETRY_FLOW_MAGIC;
-    for (size_t i = 0; i < TELEMETRY_FLOW_FFT_BINS; i++) {
+static void clamp_sample_byte(const float *db, uint8_t *out, size_t bins) {
+    for (size_t i = 0; i < bins; i++) {
         int v = (int)(db[i] + 127.0f);
         if (v < 0) {
             v = 0;
         } else if (v > 255) {
             v = 255;
         }
-        s_flow.samples[i] = (uint8_t)v;
+        out[i] = (uint8_t)v;
     }
+}
+
+static void fill_scalars(TelemetryScalars *out) {
+    AppProtectSnapshot   snap;
+    AppTxMonitorSnapshot tx;
+    uint32_t             flags = 0u;
+    float                dbm;
+
+    App_Protect_GetSnapshot(&snap);
+    App_TxMonitor_GetSnapshot(&tx);
 
     if (s_tx) {
         flags |= TELEMETRY_FLOW_FLAG_TX;
@@ -104,39 +129,121 @@ static void fill_flow(void) {
     if (!App_Atu_IsTuning()) {
         flags |= TELEMETRY_FLOW_FLAG_ATU_STATUS;
     }
-    s_flow.flag = flags;
-    s_flow.atu_params = App_Atu_GetParams();
+    out->flags = flags;
+    out->atu_params = App_Atu_GetParams();
 
-    {
-        float dbm = Sdr_Rx_Get_Level_Db();
-
-        /* The RX front-end gain/loss sits between the antenna and the measured
-         * level, so refer the reading back to the antenna while receiving. */
-        if (!s_tx) {
-            dbm -= App_RadioRfPath_GetRxGainDb();
-        }
-        /* Host expects inverted */
-        dbm = -dbm;
-        if (dbm < -128.0f) {
-            dbm = -128.0f;
-        } else if (dbm > 127.0f) {
-            dbm = 127.0f;
-        }
-        s_flow.dbm = (int8_t)dbm;
+    /* The RX front-end gain/loss sits between the antenna and the measured
+     * level, so refer the reading back to the antenna while receiving. */
+    dbm = Sdr_Rx_Get_Level_Db();
+    if (!s_tx) {
+        dbm -= App_RadioRfPath_GetRxGainDb();
     }
+    /* Host expects inverted */
+    dbm = -dbm;
+    if (dbm < -128.0f) {
+        dbm = -128.0f;
+    } else if (dbm > 127.0f) {
+        dbm = 127.0f;
+    }
+    out->dbm = (int8_t)dbm;
 
-    s_flow.tx_power = clamp_tenths(tx.fwd_power_peak);
-    s_flow.vswr = clamp_tenths(tx.swr);
-    s_flow.alc_level = App_Alc_GetLevel();
-    s_flow.vext = (uint8_t)(snap.vext_mv / 100u);
-    s_flow.vbat = (uint8_t)(snap.gauge.batt_mv / 100u);
-    s_flow.batcap = (int8_t)(snap.gauge.soc_d_pct / 10u);
-    s_flow.bat_temp = (int8_t)(snap.gauge.temp_mc / 1000);
-    s_flow.shutdown_count = App_Power_GetCountdownS();
-    s_flow.hkey = Drv_HmKey_GetCode();
+    out->tx_power = clamp_tenths(tx.fwd_power_peak);
+    out->vswr = clamp_tenths(tx.swr);
+    out->alc_level = App_Alc_GetLevel();
+    out->vext = (uint8_t)(snap.vext_mv / 100u);
+    out->vbat = (uint8_t)(snap.gauge.batt_mv / 100u);
+    out->batcap = (int8_t)(snap.gauge.soc_d_pct / 10u);
+    out->bat_temp = (int8_t)(snap.gauge.temp_mc / 1000);
+    out->shutdown_count = App_Power_GetCountdownS();
+    out->hkey = Drv_HmKey_GetCode();
+}
+
+static void fill_flow(void) {
+    TelemetryScalars sc;
+
+    fill_scalars(&sc);
+    memset(&s_flow, 0, sizeof(s_flow));
+    s_flow.magic = TELEMETRY_FLOW_MAGIC;
+    clamp_sample_byte(Sdr_Spectrum_Get_Db(), s_flow.samples,
+                      TELEMETRY_FLOW_FFT_BINS);
+
+    s_flow.flag = sc.flags;
+    s_flow.dbm = sc.dbm;
+    s_flow.tx_power = sc.tx_power;
+    s_flow.vswr = sc.vswr;
+    s_flow.alc_level = sc.alc_level;
+    s_flow.vext = sc.vext;
+    s_flow.vbat = sc.vbat;
+    s_flow.batcap = sc.batcap;
+    s_flow.bat_temp = sc.bat_temp;
+    s_flow.atu_params = sc.atu_params;
+    s_flow.shutdown_count = sc.shutdown_count;
+    s_flow.hkey = sc.hkey;
+}
+
+static void fill_flow_v1(void) {
+    TelemetryScalars sc;
+    float             noise;
+
+    fill_scalars(&sc);
+    memset(&s_flow_v1, 0, sizeof(s_flow_v1));
+    s_flow_v1.magic = TELEMETRY_FLOW_V1_MAGIC;
+    clamp_sample_byte(Sdr_Spectrum_Get_Db(), s_flow_v1.samples,
+                      Sdr_Spectrum_Get_Fft_Size());
+
+    s_flow_v1.flag = sc.flags;
+    s_flow_v1.dbm = sc.dbm;
+    s_flow_v1.tx_power = sc.tx_power;
+    s_flow_v1.vswr = sc.vswr;
+    s_flow_v1.alc_level = sc.alc_level;
+    s_flow_v1.vext = sc.vext;
+    s_flow_v1.vbat = sc.vbat;
+    s_flow_v1.batcap = sc.batcap;
+    s_flow_v1.bat_temp = sc.bat_temp;
+    s_flow_v1.atu_params = sc.atu_params;
+    s_flow_v1.shutdown_count = sc.shutdown_count;
+    s_flow_v1.freq = s_tx ? App_RadioState_GetTxFreq()
+                          : App_RadioState_GetRxFreq();
+    s_flow_v1.bw_exp = Sdr_Spectrum_Get_Bw_Exp();
+    noise = (s_tx || !Sdr_Spectrum_Is_Noise_Valid())
+                ? -128.0f
+                : Sdr_Spectrum_Get_Demod_Noise_Est_Db();
+    if (noise < -128.0f) {
+        noise = -128.0f;
+    } else if (noise > 127.0f) {
+        noise = 127.0f;
+    }
+    s_flow_v1.noise_dbm = (int8_t)noise;
+    s_flow_v1.hkey = sc.hkey;
 }
 
 static void flow_on_ready(void) {
+    if (s_profile == 1u) {
+        uint32_t crc;
+
+        if (App_Stream_GetMode() != APP_STREAM_MODE_CUSTOM) {
+            /* The new packet exceeds the single-frame SLIP buffer; it is only
+             * sendable as COBS chunks. */
+            if (s_v1_skip_frames == 0u) {
+                LOG_WARN("telemetry profile 1 needs custom framing, packet skipped");
+                s_v1_skip_frames = APP_TELEMETRY_V1_WARN_FRAMES;
+            } else {
+                s_v1_skip_frames--;
+            }
+            return;
+        }
+        s_v1_skip_frames = 0u;
+        fill_flow_v1();
+        if (Bsp_Crc32_Calc(&s_flow_v1, TELEMETRY_FLOW_V1_CRC_LEN, &crc) != 0) {
+            LOG_WARN("crc failed");
+            return;
+        }
+        s_flow_v1.crc = crc;
+        App_Stream_SendTelemetry((const uint8_t *)&s_flow_v1,
+                                 TELEMETRY_FLOW_V1_SIZE);
+        return;
+    }
+
     fill_flow();
     if (Bsp_Crc32_Calc(&s_flow, TELEMETRY_FLOW_CRC_LEN, &s_flow.crc) != 0) {
         LOG_WARN("crc failed");
@@ -159,4 +266,16 @@ int App_Telemetry_Init(void) {
 
 void App_Telemetry_SetTx(bool tx) {
     s_tx = tx;
+}
+
+void App_Telemetry_SetProfile(uint8_t profile) {
+    if (profile > 1u || profile == s_profile) {
+        return;
+    }
+    s_profile = profile;
+    Sdr_Spectrum_SetFftSize(profile == 1u ? SDR_SPECTRUM_FFT_SIZE_1024
+                                          : SDR_SPECTRUM_FFT_SIZE_512);
+    /* A stale skip counter would suppress the first warning of a later skip. */
+    s_v1_skip_frames = 0u;
+    LOG_INFO("telemetry profile %u", (unsigned)profile);
 }

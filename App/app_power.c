@@ -108,6 +108,7 @@ void App_Power_Tick(void) {
         } else {
             s_key_low_ms = 0u;
         }
+        s_host_idle_ms = 0u;
         if (s_host_idle_ms < BOARD_AUTO_OFF_IDLE_MS) {
             s_host_idle_ms += APP_POWER_TICK_MS;
         }

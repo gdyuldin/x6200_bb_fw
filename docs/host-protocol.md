@@ -97,28 +97,28 @@ decoded as enabled with a negative gain.
 
 The base map has no spare room for new controls, so the firmware adds a separate
 page for commands the base protocol does not carry. The command area is
-**write-only**; a small read-only capability block sits at the front of the page.
+**write-only**; a small read-only info block sits at the front of the page.
 It lives outside the base ranges so the two never collide.
 
 | Range | Contents |
 |---|---|
 | `0x4000..0x4007` | magic string `R2RFE_FW`, opens the page |
-| `0x4008..0x4017` | read-only capability block, readable with the page closed |
+| `0x4008..0x4013` | read-only info block, readable with the page closed |
 | `0x4100..0x41FF` | command block, one 32-bit word per command at `index*4` |
 
-The capability block is four 32-bit words, always readable and not gated by the
+The info block is three 32-bit words, always readable and not gated by the
 magic:
 
 | Address | Contents |
 |---|---|
 | `0x4008` | layout version |
-| `0x400C` | capabilities word |
-| `0x4010` | host audio sample rate (Hz) |
-| `0x4014` | host audio samples per frame |
+| `0x400C` | host audio sample rate (Hz) |
+| `0x4010` | host audio samples per frame |
 
-The capabilities word packs the stream protocol version in bits 0..7 and the
-capability bits in bits 8..31; see
-[custom-audio-protocol.md](custom-audio-protocol.md) for the fields.
+The layout version is the single compatibility gate: it is advertised by the
+firmware and read by the host, never written. An unmapped address (the base map
+answers a zero byte) reads as `0`, which a host reads as "no extended page".
+See [custom-audio-protocol.md](custom-audio-protocol.md) for how a host uses it.
 
 Current extended-page commands:
 
@@ -137,12 +137,11 @@ previous setting stays. The CW peak Q is clamped to its valid range. These
 values are not persisted: the host sends them again after each boot.
 
 The page is closed until the magic string is written: until the eight bytes of
-`0x4000..0x4007` match, every command word is ignored. A write to `0x4000` can
-also carry the version word in the same transaction.
+`0x4000..0x4007` match, every command word is ignored.
 
 The magic is compared byte by byte, so it is independent of the payload's
-endianness. The version word records the layout revision; increment it when a
-change is not purely additive, so the host can tell the layouts apart.
+endianness. The layout version word records the page revision; increment it on a
+release of a host/firmware pair, so a host can tell the layouts apart.
 
 ## Adding a control
 
@@ -177,8 +176,8 @@ hook only records the changed word.
 
 - One 32-bit word per control. Pack fields low-to-high: the lowest bit field
   occupies the lowest bits. Document the masks next to the handler.
-- Keep the extended page additive. Only a non-additive layout change needs the
-  version word bumped.
+- Keep the extended page additive. The layout version is bumped only when a
+  host/firmware pair is released, not on every change.
 - A control added to the extended page never affects the base host GUI: without
   the magic the page stays closed, and until then the base protocol behaves
   exactly as before.

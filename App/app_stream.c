@@ -11,12 +11,22 @@
 
 #define LOG_TAG "app.stream"
 
-/* Equal-length telemetry chunks: 552 = 6 x 92. */
+/* Equal-length telemetry chunks; the packet length need not be a multiple. */
 #define APP_STREAM_TELEM_CHUNK   92u
 
-/* Frames per transmit priority ring and host audio samples per type ring. */
-#define APP_STREAM_TX_QUEUE      8u
+/* Frames per transmit priority ring and samples per receive audio ring. */
+#define APP_STREAM_TX_QUEUE      16u
 #define APP_STREAM_RX_SAMPLES    1024u
+
+/* A whole packet is queued chunk by chunk before the pump starts, so the ring
+ * must hold every chunk of the largest wire frame; the size stays a power of
+ * two because the ring indexes with a mask. */
+_Static_assert((APP_STREAM_TX_QUEUE & (APP_STREAM_TX_QUEUE - 1u)) == 0u,
+               "tx queue size must be a power of two");
+_Static_assert(APP_STREAM_TX_QUEUE - 1u >=
+                   (APP_STREAM_WIRE_MAX + APP_STREAM_TELEM_CHUNK - 1u) /
+                       APP_STREAM_TELEM_CHUNK,
+               "tx queue must hold a whole chunked frame");
 
 /* Default-framing SLIP, single trailing END (a leading END would form an empty
  * frame between packets). */

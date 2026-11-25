@@ -7,8 +7,8 @@
 
 /*
  * Custom host data stream over USART2: framing mode, the host audio-processing
- * enable, the wire frame types, and the capabilities a host reads to discover
- * support. Owns the framing, the transmit queue and the receive assembler;
+ * enable and the wire frame types. Owns the framing, the transmit queue and the
+ * receive assembler;
  * App_Telemetry and App_Radio are its producers and consumers.
  *
  * The transmit side has two framings. In the default mode the telemetry packet
@@ -25,19 +25,13 @@
  * the frame types it receives and never needs a per-PTT command.
  */
 
-/* Protocol and capability contract. */
-#define APP_STREAM_PROTO_VER      1u
+/* Wire audio format a host must match. */
 #define APP_STREAM_SAMPLE_RATE_HZ 24000u
 #define APP_STREAM_FRAME_SAMPLES  64u
 
 /* Largest wire frame the stream may build (the telemetry packet in the default
  * SLIP framing). */
 #define APP_STREAM_WIRE_MAX       1106u
-
-/* Capability bits, reported in bits 8..15 of the caps word. */
-#define APP_STREAM_CAP_CUSTOM      (1u << 0)
-#define APP_STREAM_CAP_HOST_AUDIO  (1u << 1)
-#define APP_STREAM_CAP_TAP_SELECT  (1u << 2)
 
 /* Wire frame types. */
 #define APP_STREAM_FRAME_DEMOD 0x01u /* MCU -> host, receive demodulated audio */

@@ -4,6 +4,7 @@
 
 #include "app_scheduler.h"
 #include "app_stream.h"
+#include "app_telemetry.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
@@ -16,15 +17,18 @@
 /* Extended register map (see app_hostlink_ext.h). */
 #define HOSTLINK_EXT_MAGIC_ADDR   0x4000u
 #define HOSTLINK_EXT_MAGIC_LEN    8u
-#define HOSTLINK_EXT_VERSION_ADDR 0x4008u
 #define HOSTLINK_EXT_CMD_ADDR     0x4100u
 #define HOSTLINK_EXT_CMD_WORDS    64u
 #define HOSTLINK_EXT_CMD_BYTES    (HOSTLINK_EXT_CMD_WORDS * 4u)
 
-/* Capability block, readable with the page closed: layout version, caps word,
- * audio sample rate, samples per audio frame. */
+/* Layout revision, read-only and advertised to the host; a host uses the page
+ * only when it understands this revision. */
+#define HOSTLINK_EXT_LAYOUT_VERSION 1u
+
+/* Info block, readable with the page closed: layout version, audio sample rate,
+ * samples per audio frame. */
 #define HOSTLINK_EXT_READ_ADDR    0x4008u
-#define HOSTLINK_EXT_READ_WORDS   4u
+#define HOSTLINK_EXT_READ_WORDS   3u
 #define HOSTLINK_EXT_READ_BYTES   (HOSTLINK_EXT_READ_WORDS * 4u)
 
 /* Command block word indexes (address 0x4100 + idx * 4). */
@@ -35,6 +39,7 @@ enum {
     HOSTLINK_EXT_CMD_IDX_STREAM    = 3,
     HOSTLINK_EXT_CMD_IDX_AUDIO     = 4,
     HOSTLINK_EXT_CMD_IDX_DEMOD_TAP = 5,
+    HOSTLINK_EXT_CMD_IDX_TELEMETRY = 6,
 };
 
 /* Opens the page; a command block is ignored until this matches. */
@@ -42,25 +47,17 @@ static const uint8_t s_ext_magic[HOSTLINK_EXT_MAGIC_LEN] = {
     'R', '2', 'R', 'F', 'E', '_', 'F', 'W'
 };
 
-/* Capability block. The caps word packs proto_ver in bits 0..7 and the
- * capability bits in bits 8..15. */
-static const uint32_t s_caps_words[HOSTLINK_EXT_READ_WORDS] = {
+static const uint32_t s_info_words[HOSTLINK_EXT_READ_WORDS] = {
     HOSTLINK_EXT_LAYOUT_VERSION,
-    (APP_STREAM_PROTO_VER & 0xFFu) |
-        ((uint32_t)(APP_STREAM_CAP_CUSTOM | APP_STREAM_CAP_HOST_AUDIO |
-                    APP_STREAM_CAP_TAP_SELECT) << 8),
     APP_STREAM_SAMPLE_RATE_HZ,
     APP_STREAM_FRAME_SAMPLES,
 };
 
 static uint8_t           s_magic_rx[HOSTLINK_EXT_MAGIC_LEN] BSP_RAM_D1_BSS;
-static uint32_t          s_version_rx;
 static uint32_t          s_cmd_words_rx[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
 static uint32_t          s_cmd_words_shadow[HOSTLINK_EXT_CMD_WORDS] BSP_RAM_D1_BSS;
 static volatile bool     s_magic_dirty;
-static volatile bool     s_version_dirty;
 static volatile bool     s_cmd_words_dirty;
-static uint32_t          s_version;
 static bool              s_ext_active;
 
 static void hostlink_ext_tx_filter(uint32_t value);
@@ -69,6 +66,7 @@ static void hostlink_ext_cw_peak(uint32_t value);
 static void hostlink_ext_stream(uint32_t value);
 static void hostlink_ext_audio(uint32_t value);
 static void hostlink_ext_demod_tap(uint32_t value);
+static void hostlink_ext_telemetry(uint32_t value);
 
 static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
@@ -77,6 +75,7 @@ static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_STREAM]    = hostlink_ext_stream,
     [HOSTLINK_EXT_CMD_IDX_AUDIO]     = hostlink_ext_audio,
     [HOSTLINK_EXT_CMD_IDX_DEMOD_TAP] = hostlink_ext_demod_tap,
+    [HOSTLINK_EXT_CMD_IDX_TELEMETRY] = hostlink_ext_telemetry,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -88,20 +87,7 @@ bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
         size_t n = (len < HOSTLINK_EXT_MAGIC_LEN) ? len
                                                   : HOSTLINK_EXT_MAGIC_LEN;
         memcpy(s_magic_rx, data, n);
-        /* A magic write may carry the version word in the same transaction. */
-        if (len >= HOSTLINK_EXT_MAGIC_LEN + 4u) {
-            memcpy(&s_version_rx, data + HOSTLINK_EXT_MAGIC_LEN, 4u);
-            s_version_dirty = true;
-        }
         s_magic_dirty = true;
-        App_Scheduler_Notify(APP_SCHED_EV_HOSTLINK_EXT);
-        return true;
-    }
-
-    if (reg == HOSTLINK_EXT_VERSION_ADDR) {
-        size_t n = (len < 4u) ? len : 4u;
-        memcpy(&s_version_rx, data, n);
-        s_version_dirty = true;
         App_Scheduler_Notify(APP_SCHED_EV_HOSTLINK_EXT);
         return true;
     }
@@ -137,7 +123,7 @@ size_t App_HostLinkExt_Read(uint16_t reg, uint8_t *dst, size_t cap) {
     if (n > cap) {
         n = cap;
     }
-    memcpy(dst, (const uint8_t *)s_caps_words + off, n);
+    memcpy(dst, (const uint8_t *)s_info_words + off, n);
     return n;
 }
 
@@ -214,6 +200,22 @@ static void hostlink_ext_demod_tap(uint32_t value) {
                                                  : APP_STREAM_TAP_DEMOD);
 }
 
+/* Telemetry profile: bits 0..7, 0 = OEM packet, 1 = new packet. The new packet
+ * is only sendable as COBS chunks, so enable the custom framing with it. */
+static void hostlink_ext_telemetry(uint32_t value) {
+    uint8_t profile;
+
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+    profile = (value & 0xFFu) == 1u ? 1u : 0u;
+    if (profile == 1u && App_Stream_GetMode() != APP_STREAM_MODE_CUSTOM) {
+        App_Stream_SetMode(APP_STREAM_MODE_CUSTOM);
+        LOG_INFO("telemetry profile 1 selects custom framing");
+    }
+    App_Telemetry_SetProfile(profile);
+}
+
 static void hostlink_ext_task(void) {
     if (s_magic_dirty) {
         uint8_t  magic[HOSTLINK_EXT_MAGIC_LEN];
@@ -229,17 +231,6 @@ static void hostlink_ext_task(void) {
             }
         } else {
             LOG_DEBUG("ext magic mismatch, page stays closed");
-        }
-    }
-
-    if (s_version_dirty) {
-        uint32_t basepri = Bsp_Irq_SaveLow();
-        s_version        = s_version_rx;
-        s_version_dirty  = false;
-        Bsp_Irq_RestoreLow(basepri);
-
-        if (s_ext_active) {
-            LOG_INFO("ext layout version %u", (unsigned)s_version);
         }
     }
 
@@ -268,11 +259,9 @@ static void hostlink_ext_task(void) {
 
 int App_HostLinkExt_Init(void) {
     memset(s_cmd_words_shadow, 0xFF, sizeof(s_cmd_words_shadow));
-    s_magic_dirty   = false;
-    s_version_dirty = false;
-    s_cmd_words_dirty   = false;
-    s_version       = 0u;
-    s_ext_active    = false;
+    s_magic_dirty     = false;
+    s_cmd_words_dirty = false;
+    s_ext_active      = false;
 
     return App_Scheduler_AddEvent(hostlink_ext_task, APP_SCHED_EV_HOSTLINK_EXT);
 }

@@ -16,7 +16,7 @@ Open an issue before a large change so the approach can be agreed first.
 The host audio round-trip is implemented as an opt-in custom stream on the
 telemetry UART, driven from the I2C extended page. See
 [custom-audio-protocol.md](custom-audio-protocol.md) for the wire contract, the
-capability discovery and the host bring-up sequence.
+version discovery and the host bring-up sequence.
 
 The implementation departs from the original sketch in this document:
 
@@ -28,6 +28,6 @@ The implementation departs from the original sketch in this document:
 - Four independent signals selected by a route mask (DEMOD, PLAY, MIC, TXIN)
   that the radio mode re-routes on receive and transmit, rather than a fixed
   insert mode.
-- A small read-only capability block in the extended page reports the layout
-  version, the stream capabilities, the sample rate and the frame size, so a
-  host can discover support before opening the page.
+- A small read-only info block in the extended page reports the layout version,
+  the sample rate and the frame size, so a host can discover support before
+  opening the page.

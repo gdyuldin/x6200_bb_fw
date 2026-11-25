@@ -34,15 +34,30 @@
 #define SDR_SPECTRUM_NOISE_SPEC_OFFSET_CW  (-54.0f)
 #define SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB (-44.0f)
 #define SDR_SPECTRUM_NOISE_SPEC_OFFSET_AM  (-52.0f)
+/* Per-NFFT level corrections, dB, added to each consumer's level so that a tone
+ * or a noise floor does not move when the FFT size changes: the per-bin power
+ * of a tone grows with the coherent window sum and that of noise with the
+ * noise-power sum, and the estimator additionally normalises over its own bin
+ * count. The display and the S-meter track the tone, the noise estimate tracks
+ * the noise floor, so the three are independent. They are zero at
+ * SDR_SPECTRUM_FFT_SIZE_512, keeping the OEM format unchanged; tune on
+ * hardware. */
+#define SDR_SPECTRUM_DISPLAY_CORR_1024 (-6.02f)
+#define SDR_SPECTRUM_METER_CORR_1024   (-6.02f)
+#define SDR_SPECTRUM_NOISE_CORR_1024   (-3.01f)
 #define SDR_SPECTRUM_IQ_BUF_FLOATS 4096u
+
+_Static_assert((SDR_SPECTRUM_FFT_SIZE_MAX &
+                (SDR_SPECTRUM_FFT_SIZE_MAX - 1u)) == 0u,
+               "spectrum FFT size must be a power of two");
 /* Keep the raw read one I2S block behind the FPGA write index so the last,
  * possibly partial, block is never read. */
 #define SDR_SPECTRUM_RAW_LAG DRV_CODEC_BLOCK_FRAMES
 
-static float s_fft_buf[SDR_SPECTRUM_FFT_SIZE * 2u] BSP_RAM_D1_BSS_32;
-static float s_hann_window[SDR_SPECTRUM_FFT_SIZE * 2u] BSP_RAM_D1_BSS_32;
-static float s_db[SDR_SPECTRUM_FFT_SIZE] BSP_RAM_D1_BSS_32;
-static float s_raw[SDR_SPECTRUM_FFT_SIZE] BSP_RAM_D1_BSS_32;
+static float s_fft_buf[SDR_SPECTRUM_FFT_SIZE_MAX * 2u] BSP_RAM_D1_BSS_32;
+static float s_hann_window[SDR_SPECTRUM_FFT_SIZE_MAX * 2u] BSP_RAM_D1_BSS_32;
+static float s_db[SDR_SPECTRUM_FFT_SIZE_MAX] BSP_RAM_D1_BSS_32;
+static float s_raw[SDR_SPECTRUM_FFT_SIZE_MAX] BSP_RAM_D1_BSS_32;
 static float s_iq_buf[SDR_SPECTRUM_IQ_BUF_FLOATS] BSP_RAM_D1_BSS_32;
 
 /* Constant driver view of the raw ring; set once in Sdr_Spectrum_Init. */
@@ -61,7 +76,7 @@ static float s_meter = -127.0f;
 
 /* Noise-floor estimator state. s_noise_bins is the per-bin power average; the
  * rest is published to the AGC (see Sdr_Spectrum_Get_Noise_Db). */
-static float          s_noise_bins[SDR_SPECTRUM_FFT_SIZE] BSP_RAM_D1_BSS_32;
+static float          s_noise_bins[SDR_SPECTRUM_NOISE_BINS] BSP_RAM_D1_BSS_32;
 static volatile float s_noise_db;
 static volatile float s_noise_lin;
 static volatile bool  s_noise_valid;
@@ -77,6 +92,10 @@ static volatile SdrModulation s_modulation;
 static volatile uint8_t       s_fftdec;
 static volatile int32_t       s_filter_low_hz;
 static volatile int32_t       s_filter_high_hz;
+
+/* Display FFT size, one of SDR_SPECTRUM_FFT_SIZE_512/_1024. Only main-loop
+ * context reads it (the spectrum task and the ext command handler). */
+static uint16_t s_fft_size = SDR_SPECTRUM_FFT_SIZE_512;
 
 static uint32_t s_bin_from = 0;
 static uint32_t s_bin_to = 1;
@@ -115,6 +134,11 @@ static uint32_t effective_rate_hz(void) {
     return rate >> s_zoom_active;
 }
 
+/* Pick the per-NFFT correction for a consumer; zero at the smaller FFT. */
+static float nfft_corr(float corr_1024) {
+    return (s_fft_size == SDR_SPECTRUM_FFT_SIZE_1024) ? corr_1024 : 0.0f;
+}
+
 /* Map a modulation onto the calibration group of its demodulated-audio noise. */
 static float noise_spec_offset(SdrModulation modulation) {
     switch (modulation) {
@@ -131,6 +155,19 @@ static float noise_spec_offset(SdrModulation modulation) {
         return SDR_SPECTRUM_NOISE_SPEC_OFFSET_AM;
     default:
         return SDR_SPECTRUM_NOISE_SPEC_OFFSET_SSB;
+    }
+}
+
+/* Fill s_hann_window for a size-n complex FFT: generate the half-window into
+ * the first half, then expand it in place from the end. Writing 2*i and 2*i+1
+ * while walking downwards never overwrites an element that has not been read
+ * yet, so no extra stack buffer is needed. */
+static void hann_window_generate(uint16_t n) {
+    arm_hanning_f32(s_hann_window, n);
+    for (size_t i = (size_t)n; i-- > 0u;) {
+        float v = s_hann_window[i];
+        s_hann_window[2 * i] = v;
+        s_hann_window[2 * i + 1] = v;
     }
 }
 
@@ -180,8 +217,8 @@ static void update_filters(void) {
     default:
         break;
     }
-    s_bin_from = (freq_from * (int32_t)SDR_SPECTRUM_FFT_SIZE) / bw + SDR_SPECTRUM_FFT_SIZE / 2;
-    s_bin_to = (freq_to * (int32_t)SDR_SPECTRUM_FFT_SIZE) / bw + SDR_SPECTRUM_FFT_SIZE / 2;
+    s_bin_from = (freq_from * (int32_t)s_fft_size) / bw + s_fft_size / 2;
+    s_bin_to = (freq_to * (int32_t)s_fft_size) / bw + s_fft_size / 2;
 }
 
 /* Zoom stages the display actually runs: only in RX and only for CW/CWR. */
@@ -256,6 +293,41 @@ void Sdr_Spectrum_SetFilter(int32_t low_hz, int32_t high_hz) {
     s_filter_low_hz  = low_hz;
     s_filter_high_hz = high_hz;
     update_filters();
+}
+
+int Sdr_Spectrum_SetFftSize(uint16_t n) {
+    uint32_t key;
+
+    if (n != SDR_SPECTRUM_FFT_SIZE_512 && n != SDR_SPECTRUM_FFT_SIZE_1024) {
+        return -1;
+    }
+    if (n == s_fft_size) {
+        return 0;
+    }
+
+    /* The accumulator and the noise statistics were gathered at the previous
+     * sample rate/grid; drop them. The zoom cascade input rate is unchanged, so
+     * its IIR state is kept. */
+    key = Bsp_Irq_SaveLow();
+    s_fft_size   = n;
+    s_iq_w       = 0u;
+    s_noise_skip = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
+    s_noise_warm = false;
+    Bsp_Irq_RestoreLow(key);
+
+    hann_window_generate(n);
+    arm_cfft_init_f32(&s_cfft, n);
+
+    update_filters();
+    return 0;
+}
+
+uint16_t Sdr_Spectrum_Get_Fft_Size(void) {
+    return s_fft_size;
+}
+
+uint8_t Sdr_Spectrum_Get_Bw_Exp(void) {
+    return (uint8_t)(effective_fftdec() + s_zoom_active);
 }
 
 void Sdr_Spectrum_NotifyRetune(void) {
@@ -443,6 +515,8 @@ void Sdr_Spectrum_Process(void) {
 static void noise_update(void) {
     uint32_t bw;
     uint32_t i;
+    uint32_t stride = (uint32_t)s_fft_size / SDR_SPECTRUM_NOISE_BINS;
+    float    corr;
     float    bin_hz;
     float    band_hz;
     float    sum;
@@ -465,11 +539,14 @@ static void noise_update(void) {
      * a generation change: the spectrum is the same, only the first frame after
      * the switch is skipped to avoid its transient. */
     if (!s_noise_warm) {
-        memcpy(s_noise_bins, s_raw, sizeof(s_noise_bins));
+        for (i = 0u; i < SDR_SPECTRUM_NOISE_BINS; i++) {
+            s_noise_bins[i] = s_raw[i * stride];
+        }
         s_noise_warm = true;
     } else {
-        for (i = 0u; i < SDR_SPECTRUM_FFT_SIZE; i++) {
-            s_noise_bins[i] += (s_raw[i] - s_noise_bins[i]) * s_noise_alpha;
+        for (i = 0u; i < SDR_SPECTRUM_NOISE_BINS; i++) {
+            s_noise_bins[i] +=
+                (s_raw[i * stride] - s_noise_bins[i]) * s_noise_alpha;
         }
     }
 
@@ -477,7 +554,7 @@ static void noise_update(void) {
     min_sum = 0.0f;
     have    = false;
     for (i = SDR_SPECTRUM_NOISE_EDGE_BINS;
-         i < SDR_SPECTRUM_FFT_SIZE - SDR_SPECTRUM_NOISE_EDGE_BINS; i++) {
+         i < SDR_SPECTRUM_NOISE_BINS - SDR_SPECTRUM_NOISE_EDGE_BINS; i++) {
         sum += s_noise_bins[i];
         if (i >= SDR_SPECTRUM_NOISE_EDGE_BINS + SDR_SPECTRUM_NOISE_WINDOW_BINS) {
             sum -= s_noise_bins[i - SDR_SPECTRUM_NOISE_WINDOW_BINS];
@@ -497,9 +574,11 @@ static void noise_update(void) {
     }
 
     bw     = effective_rate_hz();
-    bin_hz = (float)bw / (float)SDR_SPECTRUM_FFT_SIZE;
-
-    band_hz = (float)(s_bin_to - s_bin_from + 1u) * bin_hz;
+    /* The estimator sees SDR_SPECTRUM_NOISE_BINS bins spanning the displayed
+     * bandwidth, so each of its bins carries that much bandwidth regardless of
+     * the FFT size. The passband, by contrast, is measured in display bins. */
+    bin_hz  = (float)bw / (float)SDR_SPECTRUM_NOISE_BINS;
+    band_hz = (float)(s_bin_to - s_bin_from + 1u) * (float)bw / (float)s_fft_size;
     if (band_hz < bin_hz) {
         band_hz = bin_hz;
     } else if (band_hz > (float)bw) {
@@ -507,8 +586,9 @@ static void noise_update(void) {
     }
 
     power = min_sum / ((float)SDR_SPECTRUM_NOISE_WINDOW_BINS * bin_hz) * band_hz;
-    s_noise_db = Sdr_Pow2Db(power);
-    s_noise_lin = sqrtf(power);
+    corr  = nfft_corr(SDR_SPECTRUM_NOISE_CORR_1024);
+    s_noise_db  = Sdr_Pow2Db(power) + corr;
+    s_noise_lin = sqrtf(power) * powf(10.0f, corr / 20.0f);
     s_noise_valid = true;
 }
 
@@ -520,24 +600,25 @@ static void spectrum_calc(const float *src) {
      * bandwidth. */
     float offset = tx ? SDR_SPECTRUM_TX_DB_OFFSET
                       : SDR_SPECTRUM_RX_DB_OFFSET +
-                            3.0f * (float)(s_fftdec + s_zoom_active);
+                            3.0f * (float)(s_fftdec + s_zoom_active) +
+                            nfft_corr(SDR_SPECTRUM_DISPLAY_CORR_1024);
 
-    memcpy(s_fft_buf, src, sizeof(s_fft_buf));
+    memcpy(s_fft_buf, src, sizeof(float) * s_fft_size * 2u);
     arm_mult_f32(s_fft_buf, s_hann_window, s_fft_buf,
-                 SDR_SPECTRUM_FFT_SIZE * 2u);
+                 s_fft_size * 2u);
     arm_cfft_f32(&s_cfft, s_fft_buf, 0, 1);
-    for (size_t i = 0; i < SDR_SPECTRUM_FFT_SIZE; i++) {
+    for (size_t i = 0; i < s_fft_size; i++) {
         float v = s_fft_buf[2 * i] * s_fft_buf[2 * i] +
                   s_fft_buf[2 * i + 1] * s_fft_buf[2 * i + 1];
 
         if (v < 1e-12f) {
             v = 1e-12f;
         }
-        s_raw[(i + SDR_SPECTRUM_FFT_SIZE / 2) & (SDR_SPECTRUM_FFT_SIZE - 1)] = v;
+        s_raw[(i + s_fft_size / 2) & (s_fft_size - 1)] = v;
 
         v = Sdr_Pow2Db(v);
         v += offset;
-        s_db[(i + SDR_SPECTRUM_FFT_SIZE / 2) & (SDR_SPECTRUM_FFT_SIZE - 1)] = v;
+        s_db[(i + s_fft_size / 2) & (s_fft_size - 1)] = v;
     }
     /* S-meter and noise floor are RX measurements; in TX keep the last RX
      * values and mark the noise estimate invalid for the AGC fallback. */
@@ -547,7 +628,8 @@ static void spectrum_calc(const float *src) {
             p += s_raw[i];
         }
         if (p == 0.0f) p = 1e-4f;
-        s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET;
+        s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET +
+                  nfft_corr(SDR_SPECTRUM_METER_CORR_1024);
 
         noise_update();
     } else {
@@ -556,7 +638,7 @@ static void spectrum_calc(const float *src) {
 }
 
 /* 40 ms application task: pause the DMA-side accumulation, FFT the last
- * SDR_SPECTRUM_FFT_SIZE complex samples and notify telemetry. */
+ * s_fft_size complex samples and notify telemetry. */
 static void Sdr_Spectrum_Task(void) {
     uint32_t key;
     uint32_t w;
@@ -575,7 +657,7 @@ static void Sdr_Spectrum_Task(void) {
     w = s_iq_w;
     Bsp_Irq_RestoreLow(key);
 
-    if (w < SDR_SPECTRUM_FFT_SIZE * 2u) {
+    if (w < s_fft_size * 2u) {
         /* Not enough samples yet: with zoom the decimated rate is lower, so a
          * frame is collected across several periods. Keep accumulating. */
         s_capture_paused = false;
@@ -583,7 +665,7 @@ static void Sdr_Spectrum_Task(void) {
         return;
     }
 
-    start = w - SDR_SPECTRUM_FFT_SIZE * 2u;
+    start = w - s_fft_size * 2u;
     spectrum_calc(&s_iq_buf[start]);
 
     App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_READY);
@@ -594,18 +676,10 @@ static void Sdr_Spectrum_Task(void) {
 }
 
 void Sdr_Spectrum_Init(void) {
-    /* Generate the half-window into the first half of s_hann_window, then
-     * expand it in place from the end. Writing 2*i and 2*i+1 while walking
-     * downwards never overwrites an element that has not been read yet, so no
-     * extra 2 KB stack buffer is needed. */
-    arm_hanning_f32(s_hann_window, SDR_SPECTRUM_FFT_SIZE);
-    for (size_t i = SDR_SPECTRUM_FFT_SIZE; i-- > 0u;) {
-        float v = s_hann_window[i];
-        s_hann_window[2 * i] = v;
-        s_hann_window[2 * i + 1] = v;
-    }
+    s_fft_size = SDR_SPECTRUM_FFT_SIZE_512;
+    hann_window_generate(s_fft_size);
 
-    arm_cfft_init_f32(&s_cfft, SDR_SPECTRUM_FFT_SIZE);
+    arm_cfft_init_f32(&s_cfft, s_fft_size);
 
     s_raw_iq = Drv_Fpga_GetRawWindow();
     s_iq_w = 0u;

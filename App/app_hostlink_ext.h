@@ -11,14 +11,18 @@
  *
  * Register map:
  *   write 0x4000..0x4007  magic "R2RFE_FW", opens the page
- *   write 0x4008          layout version (32-bit), declared by the host
  *   write 0x4100..0x41FF  command block, auto-increment, word at idx*4
- *   read  0x4008..0x4017  capability block: 4 x 32-bit little-endian
+ *   read  0x4008..0x4013  info block: 3 x 32-bit little-endian
  *
  * The command block is ignored until the magic matches; the magic write must
- * come first. The capability block is readable without the magic, so a host can
+ * come first. The info block is readable without the magic, so a host can
  * discover support before opening the page. A 0xFFFFFFFF word is the "not sent"
  * sentinel and is ignored.
+ *
+ * Info block words:
+ *   idx 0, 0x4008  layout version, read-only
+ *   idx 1, 0x400C  host audio sample rate in Hz
+ *   idx 2, 0x4010  host audio samples per frame
  *
  * Command block words:
  *   idx 0, 0x4100  TX filter: bits 31..16 = HPF edge, bits 15..0 = LPF edge
@@ -30,11 +34,12 @@
  *   idx 3, 0x410C  stream mode: bits 0..7, 0 = default framing, 1 = custom
  *   idx 4, 0x4110  stream audio routes: bit0 DEMOD, bit1 PLAY, bit2 MIC,
  *                  bit3 TXIN (0 = off)
+ *   idx 5, 0x4114  demod stream tap: bits 0..7, 0 = raw demodulated,
+ *                  1 = processed audio
+ *   idx 6, 0x4118  telemetry profile: bits 0..7, 0 = OEM (default),
+ *                  1 = new format. Profile 1 also switches the stream to the
+ *                  custom framing the new packet needs.
  */
-
-/* Layout revision of this page. A host requires at least this value to use the
- * capability block and the stream command words. */
-#define HOSTLINK_EXT_LAYOUT_VERSION 2u
 
 int App_HostLinkExt_Init(void);
 
@@ -45,8 +50,8 @@ int App_HostLinkExt_Init(void);
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len);
 
 /*
- * Called from the I2C3 ISR read hook. Fills dst with the capability block bytes
- * for reg and returns the count, or returns 0 when reg is outside the block so
- * the base map can answer. Available with the page closed.
+ * Called from the I2C3 ISR read hook. Fills dst with the info block bytes for
+ * reg and returns the count, or returns 0 when reg is outside the block so the
+ * base map can answer. Available with the page closed.
  */
 size_t App_HostLinkExt_Read(uint16_t reg, uint8_t *dst, size_t cap);
