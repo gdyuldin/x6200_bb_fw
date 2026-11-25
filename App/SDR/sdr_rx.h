@@ -27,14 +27,28 @@
 void Sdr_Rx_Init(void);
 
 /*
- * Register a tap for the demodulated 24 kHz mono block, called before the
- * common voice chain (equalizer, noise reduction, AGC, squelch) so a host
- * stream gets the raw demodulated signal. The block is SDR_AUDIO_BLOCK_24K
- * samples; the callback runs in the I2S DMA ISR. Only non-WFM modes with a
- * common chain call it. Pass fn = 0 to remove.
+ * Where the tap reads the 24 kHz mono block: the demodulated samples before the
+ * common voice chain, or the processed samples after it (equalizer, notch,
+ * noise reduction, AGC). Squelch, the host playback substitution and the DAC
+ * scale are never included.
  */
-typedef void (*SdrRxAudioTapFn)(const float *samples, uint32_t n, void *ctx);
+typedef enum {
+    SDR_RX_TAP_DEMOD = 0, /* raw demodulated block */
+    SDR_RX_TAP_AUDIO = 1, /* processed block, after the common voice chain */
+} SdrRxTapPoint;
+
+/*
+ * Register a tap for the 24 kHz mono block; the callback receives the point it
+ * was called for. The block is SDR_AUDIO_BLOCK_24K samples and the callback
+ * runs in the I2S DMA ISR. Only non-WFM modes with a common chain call it.
+ * Pass fn = 0 to remove.
+ */
+typedef void (*SdrRxAudioTapFn)(SdrRxTapPoint point, const float *samples,
+                                uint32_t n, void *ctx);
 void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx);
+
+/* Select the tap point; applied before the next processed block. */
+void Sdr_Rx_SetAudioTapPoint(SdrRxTapPoint point);
 
 /*
  * Push the committed RX configuration.  When the fftdec matches the running

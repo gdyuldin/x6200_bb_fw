@@ -154,10 +154,22 @@ static SdrModulation s_mode = SDR_MOD_LSB;
 
 static SdrRxAudioTapFn s_audio_tap;
 static void           *s_audio_tap_ctx;
+static SdrRxTapPoint   s_audio_tap_point = SDR_RX_TAP_DEMOD;
 
 void Sdr_Rx_SetAudioTap(SdrRxAudioTapFn fn, void *ctx) {
     s_audio_tap     = fn;
     s_audio_tap_ctx = ctx;
+}
+
+void Sdr_Rx_SetAudioTapPoint(SdrRxTapPoint point) {
+    uint32_t key;
+
+    if (point == s_audio_tap_point) {
+        return;
+    }
+    key               = Bsp_Irq_SaveLow();
+    s_audio_tap_point = point;
+    Bsp_Irq_RestoreLow(key);
 }
 
 static bool rate_hz_allowed(uint32_t rate_hz) {
@@ -570,10 +582,18 @@ bool Sdr_Rx_Process(float *audio48, uint32_t n) {
             }
 
             if (audio_demod != NULL && audio_demod_size == SDR_AUDIO_BLOCK_24K) {
-                if (s_audio_tap != 0) {
-                    s_audio_tap(audio_demod, audio_demod_size, s_audio_tap_ctx);
+                SdrRxAudioTapFn tap   = s_audio_tap;
+                SdrRxTapPoint   point = s_audio_tap_point;
+
+                if (tap != 0 && point == SDR_RX_TAP_DEMOD) {
+                    tap(SDR_RX_TAP_DEMOD, audio_demod, audio_demod_size,
+                        s_audio_tap_ctx);
                 }
                 rx_audio_process(audio_demod, audio_demod_size, s_mode);
+                if (tap != 0 && point == SDR_RX_TAP_AUDIO) {
+                    tap(SDR_RX_TAP_AUDIO, audio_demod, audio_demod_size,
+                        s_audio_tap_ctx);
+                }
                 if (plan->post == SDR_RX_AUDIO_POST_INTERP_24_48) {
                     audio_size = Sdr_Audio_Interp_Process(
                         &s_interp_24_48, audio_demod, audio_demod_size,

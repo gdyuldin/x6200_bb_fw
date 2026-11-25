@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "sdr_common.h"
@@ -14,5 +15,8 @@ typedef enum {
 void Sdr_AGC_Init(void);
 /* Direct setter for the AGC speed; the modulation is taken from SdrRxCfg. */
 void Sdr_AGC_SetMode(SdrAgcMode mode);
+/* True while the AGC is applying gain: off mode, FM and unsupported modes
+ * report false. */
+bool Sdr_AGC_IsEnabled(void);
 void Sdr_AGC_ResetStats(void);
 void Sdr_AGC_Process(float *samples, uint32_t size);

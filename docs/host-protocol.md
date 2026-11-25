@@ -129,6 +129,7 @@ Current extended-page commands:
 | `0x4108` | CW peak: bit 0 = enable, bits 8..15 = Q in 0.1 (10..100, clamped). Default: enabled, Q = 2 |
 | `0x410C` | stream framing: 0 = default, 1 = custom (host audio stream) |
 | `0x4110` | host audio routes: bit mask of `DEMOD`/`PLAY`/`MIC`/`TXIN` |
+| `0x4114` | demod stream tap: 0 = raw demodulated audio (before the voice blocks), 1 = processed audio (after the voice blocks) |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the

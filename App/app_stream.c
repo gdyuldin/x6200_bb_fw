@@ -55,6 +55,7 @@ typedef struct {
 static AppStreamMode s_mode       = APP_STREAM_MODE_DEFAULT;
 static AppStreamMode s_framing    = APP_STREAM_MODE_DEFAULT;
 static uint8_t       s_audio_routes;
+static AppStreamTapPoint s_demod_tap = APP_STREAM_TAP_DEMOD;
 static bool          s_busy;
 static uint8_t       s_telem_frame_id;
 static uint8_t       s_audio_seq;
@@ -377,6 +378,7 @@ int App_Stream_Init(void) {
     s_mode           = APP_STREAM_MODE_DEFAULT;
     s_framing        = APP_STREAM_MODE_DEFAULT;
     s_audio_routes   = 0u;
+    s_demod_tap      = APP_STREAM_TAP_DEMOD;
     s_busy           = false;
     s_telem_frame_id = 0u;
     s_audio_seq      = 0u;
@@ -427,6 +429,22 @@ void App_Stream_SetHostAudioRoutes(uint8_t routes) {
 
 uint8_t App_Stream_GetHostAudioRoutes(void) {
     return s_audio_routes;
+}
+
+void App_Stream_SetDemodTap(AppStreamTapPoint tap) {
+    if (tap != APP_STREAM_TAP_DEMOD && tap != APP_STREAM_TAP_AUDIO) {
+        return;
+    }
+    if (tap == s_demod_tap) {
+        return;
+    }
+    s_demod_tap = tap;
+    LOG_INFO("stream demod tap %s",
+             tap == APP_STREAM_TAP_AUDIO ? "audio" : "raw");
+}
+
+AppStreamTapPoint App_Stream_GetDemodTap(void) {
+    return s_demod_tap;
 }
 
 void App_Stream_SendTelemetry(const uint8_t *packet, size_t len) {

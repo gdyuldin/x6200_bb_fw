@@ -239,8 +239,11 @@ static float radio_stream_gain(void) {
 }
 
 /* Demodulated 24 kHz tap: normalizes, accumulates a frame and queues it as a
- * DEMOD frame when the route is enabled. Runs in the I2S DMA ISR. */
-static void radio_demod_tap(const float *samples, uint32_t n, void *ctx) {
+ * DEMOD frame when the route is enabled. Runs in the I2S DMA ISR. The raw tap
+ * is always normalized to a constant noise floor; the processed tap already
+ * carries the AGC, so it is normalized only while the AGC is off. */
+static void radio_demod_tap(SdrRxTapPoint point, const float *samples,
+                            uint32_t n, void *ctx) {
     int16_t pcm[APP_STREAM_FRAME_SAMPLES];
     float   gain;
 
@@ -259,6 +262,9 @@ static void radio_demod_tap(const float *samples, uint32_t n, void *ctx) {
     }
 
     gain = radio_stream_gain();
+    if (point == SDR_RX_TAP_AUDIO && Sdr_AGC_IsEnabled()) {
+        gain = 1.0f;
+    }
     for (uint32_t i = 0u; i < n; i++) {
         s_stream.acc[s_stream.acc_len + i] = samples[i] * gain;
     }
@@ -449,6 +455,12 @@ static AppRadioTxInput audio_tx_input_select(AppPttSource source, SdrModulation 
 static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, unsigned n_samples,
                            void *ctx) {
     (void)ctx;
+
+    /* Mirror the host tap-point setting into the RX DSP; a no-op when it has
+     * not changed. */
+    Sdr_Rx_SetAudioTapPoint(App_Stream_GetDemodTap() == APP_STREAM_TAP_AUDIO
+                                ? SDR_RX_TAP_AUDIO
+                                : SDR_RX_TAP_DEMOD);
 
     float *sidetone = Sdr_CW_KeyerUpdate();
 

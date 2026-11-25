@@ -34,6 +34,7 @@ enum {
     HOSTLINK_EXT_CMD_IDX_CW_PEAK   = 2,
     HOSTLINK_EXT_CMD_IDX_STREAM    = 3,
     HOSTLINK_EXT_CMD_IDX_AUDIO     = 4,
+    HOSTLINK_EXT_CMD_IDX_DEMOD_TAP = 5,
 };
 
 /* Opens the page; a command block is ignored until this matches. */
@@ -46,7 +47,8 @@ static const uint8_t s_ext_magic[HOSTLINK_EXT_MAGIC_LEN] = {
 static const uint32_t s_caps_words[HOSTLINK_EXT_READ_WORDS] = {
     HOSTLINK_EXT_LAYOUT_VERSION,
     (APP_STREAM_PROTO_VER & 0xFFu) |
-        ((uint32_t)(APP_STREAM_CAP_CUSTOM | APP_STREAM_CAP_HOST_AUDIO) << 8),
+        ((uint32_t)(APP_STREAM_CAP_CUSTOM | APP_STREAM_CAP_HOST_AUDIO |
+                    APP_STREAM_CAP_TAP_SELECT) << 8),
     APP_STREAM_SAMPLE_RATE_HZ,
     APP_STREAM_FRAME_SAMPLES,
 };
@@ -66,6 +68,7 @@ static void hostlink_ext_cessb(uint32_t value);
 static void hostlink_ext_cw_peak(uint32_t value);
 static void hostlink_ext_stream(uint32_t value);
 static void hostlink_ext_audio(uint32_t value);
+static void hostlink_ext_demod_tap(uint32_t value);
 
 static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
@@ -73,6 +76,7 @@ static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_CW_PEAK]   = hostlink_ext_cw_peak,
     [HOSTLINK_EXT_CMD_IDX_STREAM]    = hostlink_ext_stream,
     [HOSTLINK_EXT_CMD_IDX_AUDIO]     = hostlink_ext_audio,
+    [HOSTLINK_EXT_CMD_IDX_DEMOD_TAP] = hostlink_ext_demod_tap,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -199,6 +203,15 @@ static void hostlink_ext_audio(uint32_t value) {
         return;
     }
     App_Stream_SetHostAudioRoutes((uint8_t)(value & APP_STREAM_ROUTE_ALL));
+}
+
+/* Demod stream tap: bits 0..7, 0 = raw demodulated, 1 = processed audio. */
+static void hostlink_ext_demod_tap(uint32_t value) {
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+    App_Stream_SetDemodTap((value & 0xFFu) == 1u ? APP_STREAM_TAP_AUDIO
+                                                 : APP_STREAM_TAP_DEMOD);
 }
 
 static void hostlink_ext_task(void) {

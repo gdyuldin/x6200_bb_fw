@@ -40,7 +40,8 @@ The capabilities word packs:
 | `0..7` | protocol version |
 | `8` | custom stream supported |
 | `9` | host audio supported |
-| `10..31` | reserved |
+| `10` | selectable demod tap point |
+| `11..31` | reserved |
 
 A host that does not see the "custom stream" bit, or does not see a supported
 layout version, must stay on the default stream and not change anything.
@@ -57,9 +58,12 @@ layout version, must stay on the default stream and not change anything.
    sending or accepting audio.
 5. Optionally write `SET_AUDIO` (index 4, address `0x4110`): a route mask that
    selects which signals cross the UART (see below). Zero disables host audio.
+6. Optionally write `SET_DEMOD_TAP` (index 5, address `0x4114`): field `0` = raw
+   demodulated audio, `1` = processed audio (see below). Only meaningful for the
+   `DEMOD` route.
 
-`SET_STREAM` and `SET_AUDIO` are safe to repeat. A `0xFFFFFFFF` word is the "not
-sent" sentinel and is ignored.
+`SET_STREAM`, `SET_AUDIO` and `SET_DEMOD_TAP` are safe to repeat. A `0xFFFFFFFF`
+word is the "not sent" sentinel and is ignored.
 
 The switch is one-way for the life of the boot: there is no command to return to
 the default stream. The mode is not persisted, so after a reboot the firmware is
@@ -147,11 +151,19 @@ Common masks:
 Any subset is accepted. A disabled route is neither produced nor accepted; its
 frames are dropped.
 
-- `DEMOD` (firmware to host): tapped after demodulation and channel filtering,
-  before the voice-oriented audio blocks, so the host gets the raw demodulated
-  signal. The firmware normalizes its level against the band-noise estimate, so
-  the stream keeps headroom for strong signals without losing weak ones; the
-  host still does any final scaling for its codec.
+- `DEMOD` (firmware to host): tapped after demodulation and channel filtering, at
+  one of two points selected by `SET_DEMOD_TAP`:
+  - `0` (raw, default): before the voice-oriented audio blocks, so the host gets
+    the raw demodulated signal. The firmware normalizes its level against the
+    band-noise estimate, so the stream keeps headroom for strong signals without
+    losing weak ones; the host still does any final scaling for its codec.
+  - `1` (processed): after the voice-oriented audio blocks (equalizer, notch,
+    noise reduction, AGC), for recording the received audio. The firmware applies
+    the same noise-based normalization only while the AGC is off; with the AGC on
+    the audio is already level-controlled and is sent unscaled.
+
+  Squelch, the host `PLAY` substitution and the DAC volume are never part of
+  either tap.
 - `PLAY` (host to firmware): played on the speaker/headphones in place of the
   local receive audio, including the voice-recording monitor.
 - `MIC` (firmware to host): the microphone audio shaped by the microphone
@@ -178,6 +190,7 @@ write 0x410C (SET_STREAM = custom)
 switch the UART decoder to COBS
 wait for one fully reassembled telemetry packet (valid magic + crc32)
 write 0x4110 (SET_AUDIO = route mask)
+write 0x4114 (SET_DEMOD_TAP = raw or processed)   # optional
 handle the enabled routes; enable only the signals the host uses
 ```
 

@@ -35,8 +35,9 @@
 #define APP_STREAM_WIRE_MAX       1106u
 
 /* Capability bits, reported in bits 8..15 of the caps word. */
-#define APP_STREAM_CAP_CUSTOM     (1u << 0)
-#define APP_STREAM_CAP_HOST_AUDIO (1u << 1)
+#define APP_STREAM_CAP_CUSTOM      (1u << 0)
+#define APP_STREAM_CAP_HOST_AUDIO  (1u << 1)
+#define APP_STREAM_CAP_TAP_SELECT  (1u << 2)
 
 /* Wire frame types. */
 #define APP_STREAM_FRAME_DEMOD 0x01u /* MCU -> host, receive demodulated audio */
@@ -66,6 +67,13 @@ typedef enum {
     APP_STREAM_MODE_CUSTOM  = 1,
 } AppStreamMode;
 
+/* Which demodulated audio the host stream carries: the raw block before the
+ * common voice chain, or the processed block after it. */
+typedef enum {
+    APP_STREAM_TAP_DEMOD = 0,
+    APP_STREAM_TAP_AUDIO = 1,
+} AppStreamTapPoint;
+
 /* Drop counters, exposed for the telemetry packet. */
 typedef struct {
     uint32_t tx_drops;      /* frames dropped: queue full or channel busy */
@@ -84,6 +92,10 @@ AppStreamMode App_Stream_GetMode(void);
  * host audio path. Bits outside the mask are ignored. */
 void    App_Stream_SetHostAudioRoutes(uint8_t routes);
 uint8_t App_Stream_GetHostAudioRoutes(void);
+
+/* Select the demod stream tap point; defaults to the raw demodulated audio. */
+void              App_Stream_SetDemodTap(AppStreamTapPoint tap);
+AppStreamTapPoint App_Stream_GetDemodTap(void);
 
 /* Queue one telemetry packet; framed by the current mode. Main loop only. */
 void App_Stream_SendTelemetry(const uint8_t *packet, size_t len);

@@ -270,6 +270,11 @@ void Sdr_AGC_SetMode(SdrAgcMode mode)
     agc_configure(s_cfg_modulation, s_cfg_mode);
 }
 
+bool Sdr_AGC_IsEnabled(void)
+{
+    return s_agc_enabled;
+}
+
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user)
 {
     (void)user;

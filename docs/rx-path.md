@@ -87,9 +87,11 @@ voice/CW signals:
 
 When the optional host audio stream is enabled (see
 [custom-audio-protocol.md](custom-audio-protocol.md)), the demodulated 24 kHz
-audio is tapped before these voice-oriented blocks and carried to the host as a
-`DEMOD` frame, and a host `PLAY` frame can drive the speaker in place of the
-local audio. WFM, which runs at 48 kHz outside the common chain, is not tapped.
+audio is carried to the host as a `DEMOD` frame, and a host `PLAY` frame can
+drive the speaker in place of the local audio. The `DEMOD` tap point is
+selectable: raw, before these voice-oriented blocks, or processed, after them
+(for recording the received audio). WFM, which runs at 48 kHz outside the common
+chain, is not tapped.
 
 ## Signal strength
 
