@@ -20,7 +20,7 @@
 #define LOG_TAG "app.sdr.spectrum"
 
 #define Q31_MAX_INV (1.0f / Q31_ABSMAX)
-#define SDR_SPECTRUM_RX_DB_OFFSET (-47.0f)
+#define SDR_SPECTRUM_RX_DB_OFFSET (-50.0f)
 /* TX display offset, applied after the dB conversion. It is intentionally
  * independent of the RX fftdec-derived offset: the TX branch always runs at
  * 48 kHz. Initial value equals the base RX offset; tune it by measurement on

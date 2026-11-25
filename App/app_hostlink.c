@@ -1,6 +1,7 @@
 #include "app_hostlink.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -83,13 +84,6 @@
 #define SPLE_ATUE_TRX_BIAS_FINAL_OFF 0x00400000u /* bit22 */
 #define SPLE_ATUE_TRX_IQSWAP         0x00800000u
 
-/* base-info field offsets and the maximum field length. */
-#define HOSTLINK_FIELD_MAX 32u
-#define HOSTLINK_VER1_OFF  0x01u
-#define HOSTLINK_VER2_OFF  0x21u
-#define HOSTLINK_FWVER_OFF 0x41u
-#define HOSTLINK_FWDATE_OFF 0x61u
-
 /* Host command codes. */
 #define HOSTLINK_CMD_AGC      0x8002u
 #define HOSTLINK_CMD_DUMP     0x8003u
@@ -132,7 +126,29 @@ typedef enum {
     HOSTLINK_CMD_IDX_XIT = 43u
 } HostlinkCmdIndex;
 
-static uint8_t s_base_info[HOSTLINK_BASE_INFO_LEN] BSP_RAM_D1_BSS;
+/* Base-info wire image the host reads at 0x0000: a reserved byte then the
+ * hardware, FPGA, firmware and build-date version fields; order and field
+ * sizes are the host protocol. */
+typedef struct {
+    uint8_t reserved;
+    char    hw_ver[32];
+    char    fpga_ver[32];
+    char    fw_ver[32];
+    char    fw_date[32];
+} AppHostlinkBaseInfo;
+
+_Static_assert(sizeof(AppHostlinkBaseInfo) == HOSTLINK_BASE_INFO_LEN,
+               "base-info wire layout");
+_Static_assert(offsetof(AppHostlinkBaseInfo, hw_ver) == 0x01u,
+               "base-info offset");
+_Static_assert(offsetof(AppHostlinkBaseInfo, fpga_ver) == 0x21u,
+               "base-info offset");
+_Static_assert(offsetof(AppHostlinkBaseInfo, fw_ver) == 0x41u,
+               "base-info offset");
+_Static_assert(offsetof(AppHostlinkBaseInfo, fw_date) == 0x61u,
+               "base-info offset");
+
+static AppHostlinkBaseInfo s_base_info BSP_RAM_D1_BSS;
 
 /* Command block double buffer: the ISR fills s_cmd_rx, the task diffs it
  * against s_cmd_shadow and logs changed words. */
@@ -145,21 +161,21 @@ static bool              s_cal_host;
 static bool              s_swr_scan_host;
 
 static void build_base_info(void) {
-    memset(s_base_info, 0, sizeof(s_base_info));
+    memset(&s_base_info, 0, sizeof(s_base_info));
 
     uint8_t hw = App_Periph_HwRev();
-    (void)snprintf((char *)s_base_info + HOSTLINK_VER1_OFF, HOSTLINK_FIELD_MAX,
+    (void)snprintf(s_base_info.hw_ver, sizeof(s_base_info.hw_ver),
                    "1.0.%u", (unsigned)hw);
 
     uint8_t ver[3];
     Drv_Fpga_GetVersion(ver);
-    (void)snprintf((char *)s_base_info + HOSTLINK_VER2_OFF, HOSTLINK_FIELD_MAX,
+    (void)snprintf(s_base_info.fpga_ver, sizeof(s_base_info.fpga_ver),
                    "%u.%u.%u", (unsigned)ver[0], (unsigned)ver[1],
                    (unsigned)ver[2]);
 
-    (void)snprintf((char *)s_base_info + HOSTLINK_FWVER_OFF, HOSTLINK_FIELD_MAX,
+    (void)snprintf(s_base_info.fw_ver, sizeof(s_base_info.fw_ver),
                    "%s", BOARD_FW_VERSION);
-    (void)snprintf((char *)s_base_info + HOSTLINK_FWDATE_OFF, HOSTLINK_FIELD_MAX,
+    (void)snprintf(s_base_info.fw_date, sizeof(s_base_info.fw_date),
                    "%s", BOARD_FW_DATE);
 }
 
@@ -197,7 +213,7 @@ static size_t hostlink_read(uint16_t reg, uint8_t *dst, size_t cap) {
         if (n > cap) {
             n = cap;
         }
-        memcpy(dst, s_base_info + off, n);
+        memcpy(dst, (const uint8_t *)&s_base_info + off, n);
         return n;
     }
 
