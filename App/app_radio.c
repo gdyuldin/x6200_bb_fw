@@ -64,8 +64,8 @@
  * estimate so the band noise sits near APP_RADIO_STREAM_NOISE_DBFS, leaving
  * int16 headroom for strong signals. Tune the target and the slew on hardware. */
 #define APP_RADIO_STREAM_NOISE_DBFS  (-60.0f)
-#define APP_RADIO_STREAM_GAIN_MIN_DB (-30.0f)
-#define APP_RADIO_STREAM_GAIN_MAX_DB (40.0f)
+#define APP_RADIO_STREAM_GAIN_MIN_DB (-60.0f)
+#define APP_RADIO_STREAM_GAIN_MAX_DB (60.0f)
 #define APP_RADIO_STREAM_SLEW_DB     0.02f
 #define APP_RADIO_STREAM_NOISE_DOWN  0.002f
 #define APP_RADIO_STREAM_NOISE_UP    0.0005f
@@ -235,7 +235,7 @@ static float radio_stream_gain(void) {
     }
     s_stream.gain_db += step;
 
-    return powf(10.0f, s_stream.gain_db / 20.0f);
+    return Sdr_Db2Lin(s_stream.gain_db);
 }
 
 /* Demodulated 24 kHz tap: normalizes, accumulates a frame and queues it as a
@@ -262,8 +262,12 @@ static void radio_demod_tap(SdrRxTapPoint point, const float *samples,
     }
 
     gain = radio_stream_gain();
-    if (point == SDR_RX_TAP_AUDIO && Sdr_AGC_IsEnabled()) {
-        gain = 1.0f;
+    if (point == SDR_RX_TAP_AUDIO) {
+        if (Sdr_AGC_IsEnabled()) {
+            gain = 1.0f;
+        } else {
+            gain /= Sdr_AGC_Get_Off_Gain_Lin();
+        }
     }
     for (uint32_t i = 0u; i < n; i++) {
         s_stream.acc[s_stream.acc_len + i] = samples[i] * gain;

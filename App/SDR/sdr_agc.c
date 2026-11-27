@@ -275,6 +275,11 @@ bool Sdr_AGC_IsEnabled(void)
     return s_agc_enabled;
 }
 
+float Sdr_AGC_Get_Off_Gain_Lin(void)
+{
+    return s_off_gain_lin;
+}
+
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user)
 {
     (void)user;
