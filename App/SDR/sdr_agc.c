@@ -27,7 +27,7 @@
 #define SDR_AGC_MAX_DELAY_BLOCKS    16u
 #define SDR_AGC_FADE_BLOCKS         8u
 
-#define SDR_AGC_TARGET_DB           (0.0f)
+#define SDR_AGC_TARGET_DB           (-6.0f)
 #define SDR_AGC_NOISE_DELTA_DB      (16.0f)
 #define SDR_AGC_SLOPE               (0.1f)
 #define SDR_AGC_GAIN_MIN_DB         (-20.0f)

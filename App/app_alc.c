@@ -264,15 +264,15 @@ static uint8_t alc_level_from_gain(uint32_t gain_q15) {
         return 0u;
     }
 
-    /* 0.5 dB per step, 100 = unity gain (no limitation). */
-    level = 100.0f + 40.0f * log10f((float)gain_q15 / 32768.0f);
+    /* 0.5 dB per step, 0 = unity gain (no limitation). */
+    level = -40.0f * log10f((float)gain_q15 / 32768.0f);
     if (level <= 0.0f) {
         return 0u;
     }
     if (level >= 100.0f) {
         return 100u;
     }
-    return (uint8_t)(level + 0.5f);
+    return (uint8_t)(level);
 }
 
 /* Pure function: safe to call outside the IRQ lock. */
