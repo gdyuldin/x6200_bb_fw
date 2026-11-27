@@ -441,12 +441,25 @@ Consequence: keep encoding trailing-only; treat the maximum-frame constant as th
 upper bound for the buffer.
 
 ### Telemetry rides the spectrum-ready event and drops when the host is slow
-Context: the flow is driven by the FFT cadence, and the host link can stall.
+Context: the flow is driven by the fixed spectrum cadence, and the host link can
+stall.
 Decision: the packet is sent after the spectrum-ready event over asynchronous DMA
 with SLIP framing, dropping the frame when the channel is busy.
 Why: a stalled host must not stall the radio; a dropped frame is preferable to
 blocked DSP.
 Consequence: never block on telemetry; a lost frame is expected, not an error.
+
+### The spectrum cadence is fixed; the window slides
+Context: at a narrow span the sample rate can be below one FFT window per
+telemetry period.
+Decision: the spectrum task takes the newest window each period and starts a
+fresh epoch (zero-padded warm-up) on any rate, zoom or mode change. Consecutive
+frames overlap when the stream is slow.
+Why: the packet rate must stay constant and must not depend on data
+availability; a zero-padded warm-up is preferable to a slower cadence.
+Consequence: spectrum consumers see overlapping frames at narrow zooms; the
+S-meter and the noise estimate are gated to full windows so zero-padded frames
+do not bias the AGC or the squelch.
 
 ## Logging and diagnostics
 

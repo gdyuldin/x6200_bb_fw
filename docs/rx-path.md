@@ -21,7 +21,7 @@ flowchart LR
     DEMOD --> WFMAF["WFM: de-emphasis and DC filter<br/>+ five-band equalizer, 48 kHz"]
     WFMAF --> SQ
     DEMOD --> SM["Signal strength<br/>(S-meter)"]
-    RING --> SPEC["Spectrum FFT<br/>512 bins"]
+    RING --> SPEC["Spectrum FFT<br/>512 / 1024 bins"]
     SPEC --> TEL["Host telemetry<br/>waterfall"]
 ```
 
@@ -104,7 +104,15 @@ reported value. The value is held while transmitting.
 ## Spectrum and waterfall
 
 A separate spectrum path runs continuously alongside the audio chain: the
-firmware computes a 512-bin FFT of the received I/Q and streams it to the host
-as part of the telemetry packet, producing the waterfall display. For CW
-reception the spectrum can be zoomed (decimated) so a narrow span is shown in
-more detail.
+firmware computes an FFT of the received I/Q and streams it to the host as part
+of the telemetry packet, producing the waterfall display. The FFT size is chosen
+by the telemetry packet format. For CW reception the spectrum can be zoomed
+(decimated) so a narrow span is shown in more detail.
+
+The frame is recomputed once per telemetry period from the newest window of
+samples, so the packet cadence stays constant regardless of the selected span.
+When the selected span is narrow enough that fewer than one window of new samples
+arrives per period, consecutive frames overlap; until the stream has filled a
+full window the leading part of the frame is zeroed. The S-meter and the noise
+estimate are updated only on full windows, so warm-up frames do not bias the AGC
+or the squelch. Any change of rate, zoom or mode starts a fresh window.
