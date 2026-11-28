@@ -10,7 +10,7 @@
 #define SDR_SPECTRUM_FFT_SIZE_512  512u
 #define SDR_SPECTRUM_FFT_SIZE_1024 1024u
 #define SDR_SPECTRUM_FFT_SIZE_MAX  1024u
-#define SDR_SPECTRUM_PERIOD_MS     40u
+#define SDR_SPECTRUM_PERIOD_MS     48u
 
 /* Bin count the noise-floor estimator always runs on, independent of the FFT
  * size: at a larger FFT the spectrum is fed to it decimated, so the sliding

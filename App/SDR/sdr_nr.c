@@ -7,11 +7,11 @@
 #include "arm_math.h"
 
 #include "app_event.h"
-#include "app_scheduler.h"
 #include "board_config.h"
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "bsp_pendsv.h"
 #include "bsp_prof.h"
 #include "sdr_common.h"
 
@@ -190,12 +190,19 @@ static struct {
     float makeup_lin;
     float makeup_cur;
 
-    /* Frequency-conversion inputs from the event bus; nr_setup_filters maps
-     * them to the bin range. */
+    /* Applied frequency-conversion inputs; nr_setup_filters maps them to the
+     * bin range. The event bus publishes into the staged copies below, which
+     * the PendSV handler commits on a frame boundary. */
     SdrModulation rx_mode;
     int32_t       filt_low_hz;
     int32_t       filt_high_hz;
     int32_t       key_tone_hz;
+
+    SdrModulation cfg_rx_mode;
+    int32_t       cfg_filt_low_hz;
+    int32_t       cfg_filt_high_hz;
+    int32_t       cfg_key_tone_hz;
+    volatile bool cfg_pending;
 
     uint32_t filter_low_bin;
     uint32_t filter_high_bin;
@@ -324,29 +331,40 @@ void Sdr_NR_SetThreshold(float nrthr) {
     } else {
         nrthr = NR_CLIP(nrthr, 0.0f, 100.0f);
     }
-    if (s_nr.thr != nrthr) {
-        s_nr.thr = nrthr;
-        /* depth range 0 ... 2 */
-        float depth = s_nr.thr / 50.0f;
-        /* DD smoothing: more weight on the previous clean estimate as depth rises */
-        s_nr.alpha_dd = 0.95f + depth * 0.023f;
-        /* noise floor left when no speech is present; the depth term tracks
-         * the threshold so higher settings suppress deeper, and the lower
-         * bound keeps the floor from collapsing into pumping */
-        s_nr.gain_floor = MAX(powf(10.0f, (-3.0f - 17.0f * depth) / 20.0f),
-                              NR_GAIN_FLOOR_MIN);
-        s_nr.knee = NR_GAIN_KNEE + NR_GAIN_KNEE_DEPTH * depth;
-
-        /* The floor is the gain a noise-only bin settles on, so it sets how
-         * much make-up the worst case gets; deeper settings suppress more and
-         * are compensated proportionally more. */
-        float floor_db = -20.0f * log10f(s_nr.gain_floor);
-        float makeup_db = NR_MAKEUP_FRACTION * floor_db;
-        if (makeup_db > NR_MAKEUP_MAX_DB) {
-            makeup_db = NR_MAKEUP_MAX_DB;
-        }
-        s_nr.makeup_lin = powf(10.0f, makeup_db / 20.0f);
+    if (s_nr.thr == nrthr) {
+        return;
     }
+
+    /* depth range 0 ... 2 */
+    float depth = nrthr / 50.0f;
+    /* DD smoothing: more weight on the previous clean estimate as depth rises */
+    float alpha_dd = 0.95f + depth * 0.023f;
+    /* noise floor left when no speech is present; the depth term tracks the
+     * threshold so higher settings suppress deeper, and the lower bound keeps
+     * the floor from collapsing into pumping */
+    float gain_floor = MAX(powf(10.0f, (-3.0f - 17.0f * depth) / 20.0f),
+                           NR_GAIN_FLOOR_MIN);
+    float knee = NR_GAIN_KNEE + NR_GAIN_KNEE_DEPTH * depth;
+
+    /* The floor is the gain a noise-only bin settles on, so it sets how much
+     * make-up the worst case gets; deeper settings suppress more and are
+     * compensated proportionally more. */
+    float floor_db = -20.0f * log10f(gain_floor);
+    float makeup_db = NR_MAKEUP_FRACTION * floor_db;
+    if (makeup_db > NR_MAKEUP_MAX_DB) {
+        makeup_db = NR_MAKEUP_MAX_DB;
+    }
+    float makeup_lin = powf(10.0f, makeup_db / 20.0f);
+
+    /* Publish the derived group together so the handler never sees a mix of
+     * old and new depth parameters. */
+    uint32_t key = Bsp_Irq_Save();
+    s_nr.thr        = nrthr;
+    s_nr.alpha_dd   = alpha_dd;
+    s_nr.gain_floor = gain_floor;
+    s_nr.knee       = knee;
+    s_nr.makeup_lin = makeup_lin;
+    Bsp_Irq_Restore(key);
 }
 
 /* Raised-cosine taper for both band edges, stored once per band change. The
@@ -447,20 +465,42 @@ static void nr_setup_filters(void) {
     nr_edge_mask_update();
 }
 
-/* Configuration subscriptions: every input update just refreshes the snapshot
- * and re-maps the bin range; a transient mix during one dispatch batch is not
- * observed because the NR task runs only after App_Event_Process returns. */
+/* Configuration subscriptions run in the main loop; they only stage the new
+ * values. The handler commits them at a frame boundary, so a dispatch batch
+ * that updates several inputs is applied as one transition. */
 static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
+    uint32_t key;
+
     (void)user;
-    s_nr.rx_mode      = cfg->rx_mode;
-    s_nr.filt_low_hz  = cfg->filter_low_hz;
-    s_nr.filt_high_hz = cfg->filter_high_hz;
-    nr_setup_filters();
+    key = Bsp_Irq_Save();
+    s_nr.cfg_rx_mode      = cfg->rx_mode;
+    s_nr.cfg_filt_low_hz  = cfg->filter_low_hz;
+    s_nr.cfg_filt_high_hz = cfg->filter_high_hz;
+    s_nr.cfg_pending      = true;
+    Bsp_Irq_Restore(key);
 }
 
 static void on_key_tone_change(const SdrKeyToneCfg *cfg, void *user) {
+    uint32_t key;
+
     (void)user;
-    s_nr.key_tone_hz = (int32_t)cfg->key_tone_hz;
+    key = Bsp_Irq_Save();
+    s_nr.cfg_key_tone_hz = (int32_t)cfg->key_tone_hz;
+    s_nr.cfg_pending     = true;
+    Bsp_Irq_Restore(key);
+}
+
+/* Commit a staged configuration before the next frame is processed. Runs in
+ * the handler, so no publisher can interleave. */
+static void nr_apply_config(void) {
+    if (!s_nr.cfg_pending) {
+        return;
+    }
+    s_nr.rx_mode      = s_nr.cfg_rx_mode;
+    s_nr.filt_low_hz  = s_nr.cfg_filt_low_hz;
+    s_nr.filt_high_hz = s_nr.cfg_filt_high_hz;
+    s_nr.key_tone_hz  = s_nr.cfg_key_tone_hz;
+    s_nr.cfg_pending  = false;
     nr_setup_filters();
 }
 
@@ -759,24 +799,18 @@ static void nr_step2(void) {
     }
 }
 
-/* Main-loop task: drain every full FFT window that accumulated in the input
- * ring. Runs one or more frames per invocation so a coalesced event does not
- * leave a backlog behind. */
+/* PendSV handler: process full FFT windows from the input ring. The frame cap
+ * bounds one entry so a catch-up cannot hold off the lower-priority ISRs; the
+ * remaining windows are processed on the next audio trigger. */
 static void nr_task(void) {
     BSP_PROF_SECTION_BEGIN(BSP_PROF_SECTION_NR, prof_start);
 
-    for (;;) {
-        uint32_t key;
-        uint32_t ready;
+    nr_apply_config();
 
-        key = Bsp_Irq_SaveLow();
-        ready = nr_ring_ready(&s_in);
-        Bsp_Irq_RestoreLow(key);
-
-        if (ready < NR_NFFT) {
+    for (uint32_t frames = 0u; frames < 2u; frames++) {
+        if (nr_ring_ready(&s_in) < NR_NFFT) {
             break;
         }
-
         nr_step1();
         nr_step2();
     }
@@ -812,14 +846,18 @@ void Sdr_NR_Init(void) {
     s_nr.filt_low_hz  = 300;
     s_nr.filt_high_hz = 2700;
     s_nr.key_tone_hz  = 600;
+    s_nr.cfg_rx_mode      = s_nr.rx_mode;
+    s_nr.cfg_filt_low_hz  = s_nr.filt_low_hz;
+    s_nr.cfg_filt_high_hz = s_nr.filt_high_hz;
+    s_nr.cfg_key_tone_hz  = s_nr.key_tone_hz;
+    s_nr.cfg_pending      = false;
     nr_setup_filters();
 
     nr_reset();
     s_nr.enabled = false;
 
-    if (App_Scheduler_AddEvent(nr_task, APP_SCHED_EV_NR_CALC) != 0) {
-        LOG_WARN("nr task not registered");
-    }
+    Bsp_PendSV_Init();
+    Bsp_PendSV_Register(nr_task);
     if (App_Event_SubscribeRxCfg(on_rx_cfg, NULL) != 0) {
         LOG_ERROR("App_Event_SubscribeRxCfg failed");
     }
@@ -830,7 +868,6 @@ void Sdr_NR_Init(void) {
 
 void Sdr_NR_SetEnabled(bool enabled) {
     uint32_t key = Bsp_Irq_Save();
-    bool restarted = false;
 
     if (enabled != s_nr.enabled) {
         s_nr.enabled = enabled;
@@ -841,17 +878,15 @@ void Sdr_NR_SetEnabled(bool enabled) {
             nr_ring_reset(&s_out);
             nr_ring_reset(&s_ola);
             arm_fill_f32(0.0f, s_ola_data, NR_OLA_CAP);
-        } else {
-            restarted = true;
+        } else if (s_nr.warmup) {
+            /* A profile that had not finished warming up is not valid after a
+             * pause; restart it under the same mask that publishes `enabled` so
+             * the handler cannot start on the stale profile. */
+            nr_warmup_restart();
         }
     }
 
     Bsp_Irq_Restore(key);
-
-    /* A profile that had not finished warming up is not valid after a pause. */
-    if (restarted && s_nr.warmup) {
-        nr_warmup_restart();
-    }
 }
 
 void Sdr_NR_Process(float *samples, uint32_t n) {
@@ -873,9 +908,10 @@ void Sdr_NR_Process(float *samples, uint32_t n) {
         }
     }
 
-    /* The ISR is the only writer of s_in.w and cannot be preempted by the
-     * task, so the ready count is read without masking. */
+    /* PendSV is below this ISR, so the handler cannot run here and the ready
+     * count read is consistent: this side only advances s_in.w, the handler
+     * only advances s_in.r. */
     if (nr_ring_ready(&s_in) >= NR_NFFT) {
-        App_Scheduler_Notify(APP_SCHED_EV_NR_CALC);
+        Bsp_PendSV_Trigger();
     }
 }

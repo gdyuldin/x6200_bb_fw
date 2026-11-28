@@ -14,6 +14,10 @@
 /* Equal-length telemetry chunks; the packet length need not be a multiple. */
 #define APP_STREAM_TELEM_CHUNK   92u
 
+/* Chunks encoded per 1 ms receive-task step: a whole packet takes a few steps
+ * instead of one long burst, while the 48 ms spectrum period has ample slack. */
+#define APP_STREAM_TELEM_CHUNKS_PER_STEP 2u
+
 /* Frames per transmit priority ring and samples per receive audio ring. */
 #define APP_STREAM_TX_QUEUE      16u
 #define APP_STREAM_RX_SAMPLES    1024u
@@ -62,6 +66,16 @@ typedef struct {
     int16_t  data[APP_STREAM_RX_SAMPLES];
 } AppStreamRxRing;
 
+/* Incremental chunked-telemetry sweep: the packet stays owned by the caller and
+ * must not change until the last chunk has been queued. */
+typedef struct {
+    const uint8_t *packet;
+    size_t         len;
+    size_t         off;
+    uint8_t        frame_id;
+    bool           active;
+} AppStreamTelemetrySend;
+
 static AppStreamMode s_mode       = APP_STREAM_MODE_DEFAULT;
 static AppStreamMode s_framing    = APP_STREAM_MODE_DEFAULT;
 static uint8_t       s_audio_routes;
@@ -69,11 +83,12 @@ static AppStreamTapPoint s_demod_tap = APP_STREAM_TAP_DEMOD;
 static bool          s_busy;
 static uint8_t       s_telem_frame_id;
 static uint8_t       s_audio_seq;
-static AppStreamTxRing   s_audio_tx BSP_RAM_D1_BSS;
-static AppStreamTxRing   s_telem_tx BSP_RAM_D1_BSS;
-static AppStreamRxRing   s_rx_play BSP_RAM_D1_BSS;
-static AppStreamRxRing   s_rx_txin BSP_RAM_D1_BSS;
-static AppCobsDecoder    s_rx_dec;
+static AppStreamTxRing        s_audio_tx BSP_RAM_D1_BSS;
+static AppStreamTxRing        s_telem_tx BSP_RAM_D1_BSS;
+static AppStreamTelemetrySend s_telem_send;
+static AppStreamRxRing        s_rx_play BSP_RAM_D1_BSS;
+static AppStreamRxRing        s_rx_txin BSP_RAM_D1_BSS;
+static AppCobsDecoder         s_rx_dec;
 static AppStreamStats    s_stats;
 static struct {
     uint32_t tx_drops;
@@ -89,6 +104,7 @@ static void stream_apply(void);
 static void stream_rx_task(void);
 static void stream_stats_task(void);
 static void stream_tx_done(int status, void *ctx);
+static void telemetry_step(void);
 
 static uint16_t tx_mask(void) {
     return APP_STREAM_TX_QUEUE - 1u;
@@ -179,6 +195,11 @@ static size_t slip_encode(const uint8_t *src, size_t len, uint8_t *dst) {
     return n;
 }
 
+static void telemetry_cancel(void) {
+    s_telem_send.active = false;
+    s_telem_send.off    = 0u;
+}
+
 /* Switch the applied framing once the channel is idle, dropping any frames that
  * were queued under the old framing so none is split across the two. */
 static void stream_apply(void) {
@@ -191,6 +212,7 @@ static void stream_apply(void) {
     base      = Bsp_Irq_SaveLow();
     tx_reset(&s_audio_tx);
     tx_reset(&s_telem_tx);
+    telemetry_cancel();
     Bsp_Irq_RestoreLow(base);
     LOG_INFO("stream framing %s",
              s_framing == APP_STREAM_MODE_CUSTOM ? "custom" : "default");
@@ -271,14 +293,44 @@ static void stream_send_default_telemetry(const uint8_t *packet, size_t len) {
     }
 }
 
-static void stream_send_chunked_telemetry(const uint8_t *packet, size_t len) {
+/* Begin a chunked telemetry sweep. The caller keeps the packet unchanged until
+ * it is no longer pending; the receive task finishes queueing it. */
+static void telemetry_start(const uint8_t *packet, size_t len) {
+    uint32_t base = Bsp_Irq_SaveLow();
+
+    s_telem_send.packet   = packet;
+    s_telem_send.len      = len;
+    s_telem_send.off      = 0u;
+    s_telem_send.frame_id = s_telem_frame_id++;
+    s_telem_send.active   = true;
+    Bsp_Irq_RestoreLow(base);
+}
+
+/* Queue up to APP_STREAM_TELEM_CHUNKS_PER_STEP chunks of the active sweep, then
+ * let the pump start the next transfer. Encoding runs outside the mask; the
+ * packet is stable until the sweep ends, which the state update is checked
+ * against so a framing switch or reset cannot enqueue a stale chunk. */
+static void telemetry_step(void) {
     uint8_t payload[4u + APP_STREAM_TELEM_CHUNK];
     uint8_t enc[APP_COBS_ENCODED_MAX];
-    uint8_t id = s_telem_frame_id++;
 
-    for (size_t off = 0u; off < len; off += APP_STREAM_TELEM_CHUNK) {
-        size_t n = len - off;
-        int    el;
+    for (uint32_t step = 0u; step < APP_STREAM_TELEM_CHUNKS_PER_STEP; step++) {
+        const uint8_t *packet;
+        size_t         off;
+        size_t         n;
+        uint8_t        id;
+        int            el;
+        uint32_t       base = Bsp_Irq_SaveLow();
+
+        if (!s_telem_send.active) {
+            Bsp_Irq_RestoreLow(base);
+            break;
+        }
+        packet = s_telem_send.packet;
+        off    = s_telem_send.off;
+        id     = s_telem_send.frame_id;
+        n      = s_telem_send.len - off;
+        Bsp_Irq_RestoreLow(base);
 
         if (n > APP_STREAM_TELEM_CHUNK) {
             n = APP_STREAM_TELEM_CHUNK;
@@ -290,17 +342,18 @@ static void stream_send_chunked_telemetry(const uint8_t *packet, size_t len) {
         memcpy(payload + 4u, packet + off, n);
 
         el = App_Cobs_Encode(payload, 4u + n, enc, sizeof(enc));
-        if (el <= 0) {
-            s_stats.tx_drops++;
-            continue;
-        }
-        {
-            uint32_t base = Bsp_Irq_SaveLow();
-            if (!tx_push(&s_telem_tx, enc, (uint16_t)el)) {
+
+        base = Bsp_Irq_SaveLow();
+        if (s_telem_send.active && s_telem_send.off == off) {
+            if (el <= 0 || !tx_push(&s_telem_tx, enc, (uint16_t)el)) {
                 s_stats.tx_drops++;
             }
-            Bsp_Irq_RestoreLow(base);
+            s_telem_send.off = off + n;
+            if (s_telem_send.off >= s_telem_send.len) {
+                telemetry_cancel();
+            }
         }
+        Bsp_Irq_RestoreLow(base);
     }
     stream_pump();
 }
@@ -342,6 +395,7 @@ static void stream_rx_task(void) {
             stream_rx_frame(frame, len);
         }
     }
+    telemetry_step();
     /* Start any frame queued from the audio ISR; the channel is idle here. */
     stream_pump();
 }
@@ -392,6 +446,9 @@ int App_Stream_Init(void) {
     s_busy           = false;
     s_telem_frame_id = 0u;
     s_audio_seq      = 0u;
+    s_telem_send.packet = 0;
+    s_telem_send.len    = 0u;
+    telemetry_cancel();
     memset(&s_stats, 0, sizeof(s_stats));
     memset(&s_stats_last, 0, sizeof(s_stats_last));
 
@@ -464,8 +521,12 @@ void App_Stream_SendTelemetry(const uint8_t *packet, size_t len) {
     if (s_framing == APP_STREAM_MODE_DEFAULT) {
         stream_send_default_telemetry(packet, len);
     } else {
-        stream_send_chunked_telemetry(packet, len);
+        telemetry_start(packet, len);
     }
+}
+
+bool App_Stream_TelemetryPending(void) {
+    return s_telem_send.active;
 }
 
 void App_Stream_SendAudio(uint8_t type, const int16_t *pcm, size_t samples) {

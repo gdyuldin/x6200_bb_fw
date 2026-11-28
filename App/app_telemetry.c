@@ -50,6 +50,7 @@ typedef struct {
 static bool             s_tx;
 static uint8_t          s_profile;
 static uint32_t         s_v1_skip_frames;
+static uint32_t         s_v1_busy_frames;
 static telemetry_flow_t s_flow;
 static telemetry_flow_v1_t s_flow_v1 BSP_RAM_D1_BSS_32;
 
@@ -233,6 +234,18 @@ static void flow_on_ready(void) {
             return;
         }
         s_v1_skip_frames = 0u;
+        if (App_Stream_TelemetryPending()) {
+            /* The previous sweep still reads s_flow_v1; a new fill would
+             * overwrite it mid-packet. */
+            if (s_v1_busy_frames == 0u) {
+                LOG_WARN("telemetry v1 send busy, packet skipped");
+                s_v1_busy_frames = APP_TELEMETRY_V1_WARN_FRAMES;
+            } else {
+                s_v1_busy_frames--;
+            }
+            return;
+        }
+        s_v1_busy_frames = 0u;
         fill_flow_v1();
         if (Bsp_Crc32_Calc(&s_flow_v1, TELEMETRY_FLOW_V1_CRC_LEN, &crc) != 0) {
             LOG_WARN("crc failed");
@@ -277,5 +290,6 @@ void App_Telemetry_SetProfile(uint8_t profile) {
                                           : SDR_SPECTRUM_FFT_SIZE_512);
     /* A stale skip counter would suppress the first warning of a later skip. */
     s_v1_skip_frames = 0u;
+    s_v1_busy_frames = 0u;
     LOG_INFO("telemetry profile %u", (unsigned)profile);
 }

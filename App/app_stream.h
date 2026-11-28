@@ -91,8 +91,13 @@ uint8_t App_Stream_GetHostAudioRoutes(void);
 void              App_Stream_SetDemodTap(AppStreamTapPoint tap);
 AppStreamTapPoint App_Stream_GetDemodTap(void);
 
-/* Queue one telemetry packet; framed by the current mode. Main loop only. */
+/* Queue one telemetry packet; framed by the current mode. Main loop only. In
+ * the custom mode the chunks are queued incrementally by the receive task, so
+ * the buffer must stay unchanged until App_Stream_TelemetryPending() clears. */
 void App_Stream_SendTelemetry(const uint8_t *packet, size_t len);
+
+/* True while a chunked telemetry packet is still being queued. */
+bool App_Stream_TelemetryPending(void);
 
 /* Queue one host stream audio frame (DEMOD or MIC), 24 kHz mono. Safe from the
  * audio ISR. Ignored unless the custom framing and host audio are on. */

@@ -15,7 +15,6 @@ typedef void (*AppSchedulerEventFn)(void);
 typedef enum {
     APP_SCHED_EV_SPECTRUM_CALC = 0,
     APP_SCHED_EV_SPECTRUM_READY,
-    APP_SCHED_EV_NR_CALC,
     APP_SCHED_EV_PTT,
     APP_SCHED_EV_APP_EVENT,
     APP_SCHED_EV_HOSTLINK,
