@@ -15,7 +15,12 @@
  * The IQ band is shifted to DC, scaled, delayed, magnitude-clipped, and the
  * clipping error is low-pass filtered and added back to the delayed signal
  * before shifting back.  This raises the average PEP for the same peak
- * envelope.  FIR edges and the shift follow the current TX passband.
+ * envelope.
+ *
+ * The correction filter comes from a generated table indexed by passband
+ * width; the shift follows the passband center.  A width below the table
+ * range disables the correction, a width above it uses the narrowest row, and
+ * the filter/shift state is reset when the TX mode or the passband changes.
  *
  * Only the SSB modulators feed this module; it runs at the 12 kHz modulator
  * rate inside the TX audio/ISR path.  Sdr_Cessb_Process is called from that
@@ -28,9 +33,9 @@ void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz);
  * the next processed block boundary. */
 void Sdr_Cessb_SetParams(bool on, float level_db);
 
-/* Recompute the FIR and band shift from the TX passband.  Task context; the
- * invalid band is ignored.  The new coefficients are applied at a later block
- * boundary. */
+/* Select the FIR row and band shift for the TX passband.  Task context; the
+ * invalid band is ignored.  The new coefficients and shift are applied at a
+ * later block boundary, which also resets the filter and delay state. */
 void Sdr_Cessb_SetBand(uint32_t low_hz, uint32_t high_hz);
 
 /* Process one IQ block in place.  Audio/ISR context.  When disabled the block
