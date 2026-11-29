@@ -163,7 +163,7 @@ void Sdr_Tx_Init(void)
     Sdr_Compressor_Init();
 
     // Soft clip voice
-    Sdr_SoftClipper_Setup(&s_clipper_voice_cfg, 2.0f, 3.0f, false);
+    Sdr_SoftClipper_Setup(&s_clipper_voice_cfg, 1.26f, 1.41f, false);
     // Asymmetric clipper for AM
     Sdr_SoftClipper_Setup(&s_clipper_am_cfg, 0.95f, 1.0f, true);
 
