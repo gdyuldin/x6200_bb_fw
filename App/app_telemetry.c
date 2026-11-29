@@ -148,7 +148,7 @@ static void fill_scalars(TelemetryScalars *out) {
     }
     out->dbm = (int8_t)dbm;
 
-    out->tx_power = clamp_tenths(tx.fwd_power_peak);
+    out->tx_power = clamp_tenths(tx.fwd_power_pep);
     out->vswr = clamp_tenths(tx.swr);
     out->alc_level = App_Alc_GetLevel();
     out->vext = (uint8_t)(snap.vext_mv / 100u);

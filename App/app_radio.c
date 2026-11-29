@@ -1074,6 +1074,7 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
          * the FPGA to accept TX I/Q on its next tick. SetTxActive also drops
          * stale staging data so nothing from the previous transmission leaves. */
         App_Alc_NotifyTxStart();
+        App_TxMonitor_NotifyTxStart();
         Drv_Fpga_SetTxActive(1);
         Sdr_Spectrum_SetTxMode(true);
         break;

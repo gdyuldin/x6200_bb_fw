@@ -28,6 +28,10 @@ typedef struct {
 /* Zero state, precompute EMA coefficients, register the ADC scan hook. */
 void App_TxMonitor_Init(void);
 
+/* Zero the speech-rate PEP hold so the display does not carry the previous
+ * transmission's peak. Called on the TX transition. */
+void App_TxMonitor_NotifyTxStart(void);
+
 /*
  * Per-band meter correction. The tandem-match detector response droops with
  * frequency, so the raw reading under-reports the true power on the high bands.

@@ -318,6 +318,13 @@ void App_TxMonitor_Init(void) {
     (void)Drv_AdcMon_SetScanCallback(tx_scan);
 }
 
+void App_TxMonitor_NotifyTxStart(void) {
+    uint32_t irq = Bsp_Irq_SaveLow();
+
+    s_fwd_power_pep = 0.0f;
+    Bsp_Irq_RestoreLow(irq);
+}
+
 void App_TxMonitor_NotifyBand(uint8_t band) {
     uint32_t irq = Bsp_Irq_SaveLow();
 
