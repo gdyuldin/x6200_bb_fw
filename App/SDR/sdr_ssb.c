@@ -180,36 +180,27 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     s_state.filter_low  = low;
     s_state.filter_high = high;
 
-    bool new_lsb = cfg->rx_mode == SDR_MOD_LSB || cfg->rx_mode == SDR_MOD_LSB_D;
-    bool new_usb = cfg->rx_mode == SDR_MOD_USB || cfg->rx_mode == SDR_MOD_USB_D;
-    bool old_lsb = s_state.rx_mode == SDR_MOD_LSB || s_state.rx_mode == SDR_MOD_LSB_D;
-    bool old_usb = s_state.rx_mode == SDR_MOD_USB || s_state.rx_mode == SDR_MOD_USB_D;
-
-    bool leaving_ssb = (old_lsb || old_usb) && (!new_lsb && !new_usb);
-    bool entering_ssb = (!old_lsb && !old_usb) && (new_lsb || new_usb);
-    bool ssb = new_lsb || new_usb;
+    bool mode_changed = cfg->rx_mode != s_state.rx_mode;
+    bool new_ssb = cfg->rx_mode == SDR_MOD_LSB || cfg->rx_mode == SDR_MOD_LSB_D ||
+                   cfg->rx_mode == SDR_MOD_USB || cfg->rx_mode == SDR_MOD_USB_D;
 
     s_state.rx_mode = cfg->rx_mode;
 
-    if (leaving_ssb) {
+    /* A mode change can keep the passband (e.g. LSB<->USB), so the coefficient
+     * setters below may be a no-op; the filter state still has to be flushed. */
+    if (mode_changed && new_ssb) {
         uint32_t key = Bsp_Irq_SaveLow();
         s_pending.lpf_reset = true;
         s_pending.hpf_reset = true;
         s_pending.fir_reset = true;
         s_pending.metric_reset = true;
         Bsp_Irq_RestoreLow(key);
-    } else if (entering_ssb) {
-        uint32_t key = Bsp_Irq_SaveLow();
-        s_pending.fir_reset = true;
-        s_pending.metric_reset = true;
-        Bsp_Irq_RestoreLow(key);
-        update_hpf();
-        update_lpf();
-    } else if (ssb) {
-        if (lpf_changed) {
+    }
+    if (new_ssb) {
+        if (mode_changed || lpf_changed) {
             update_lpf();
         }
-        if (hpf_changed) {
+        if (mode_changed || hpf_changed) {
             update_hpf();
         }
     }

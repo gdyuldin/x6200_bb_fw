@@ -191,6 +191,7 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
 
     if (old_nfm != new_nfm) {
         uint32_t key = Bsp_Irq_SaveLow();
+        s_pending.reset_rx = true;
         s_pending.reset_metric = true;
         Bsp_Irq_RestoreLow(key);
     }

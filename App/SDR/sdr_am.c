@@ -69,6 +69,7 @@ static void reset_pll(void) {
     s_sam.omega = 0.0f;
     s_sam.nco_re = 1.0f;
     s_sam.nco_im = 0.0f;
+    s_sam.err_avg = 0.0f;
 }
 
 static void pll_set_bandwidth(float f_bw_hz) {
@@ -131,21 +132,23 @@ static void on_rx_cfg(const SdrRxCfg *cfg, void *user) {
     s_state.filter_freq = (uint32_t)max;
 
     if (cfg->rx_mode != s_state.rx_mode) {
+        bool old_am_family = s_state.rx_mode == SDR_MOD_AM ||
+                             s_state.rx_mode == SDR_MOD_SAM;
+        bool new_am_family = cfg->rx_mode == SDR_MOD_AM ||
+                             cfg->rx_mode == SDR_MOD_SAM;
+        uint32_t key = Bsp_Irq_SaveLow();
+        if (old_am_family || new_am_family) {
+            s_pending.reset_pll = true;
+        }
         if (s_state.rx_mode == SDR_MOD_AM) {
-            // Leaving AM
-            uint32_t key = Bsp_Irq_SaveLow();
             s_pending.reset_iq_iir = true;
             s_pending.reset_audio_iir = true;
             s_pending.reset_dc = true;
-            Bsp_Irq_RestoreLow(key);
         } else if (s_state.rx_mode == SDR_MOD_SAM) {
-            // Leaving SAM
-            uint32_t key = Bsp_Irq_SaveLow();
             s_pending.reset_audio_iir = true;
             s_pending.reset_dc = true;
-            s_pending.reset_pll = true;
-            Bsp_Irq_RestoreLow(key);
         }
+        Bsp_Irq_RestoreLow(key);
         s_state.rx_mode = cfg->rx_mode;
         if (cfg->rx_mode == SDR_MOD_AM || cfg->rx_mode == SDR_MOD_SAM) {
             update_filter();
