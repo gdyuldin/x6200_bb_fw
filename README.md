@@ -59,7 +59,8 @@ over the control interface but are currently ignored by the firmware:
 - **VOX** — voice-operated transmit settings (gain, anti-vox, delay, enable).
   VOX does not key the transmitter.
 - **AGC fine settings** — AGC knee, slope, hang and time constant. Only the AGC
-  speed selection is used.
+  speed selection is used; the extended host page can also retune the noise
+  threshold delta.
 - **Per-mode RX filter presets** — the firmware stores a single RX filter
   window and applies the edges the host sends; it does not keep separate
   SSB/CW/AM/WFM windows. For NFM the window width selects the bandwidth profile

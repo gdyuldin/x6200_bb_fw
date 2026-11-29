@@ -8,6 +8,7 @@
 #include "bsp_irq.h"
 #include "bsp_log.h"
 #include "bsp_memory.h"
+#include "sdr_agc.h"
 #include "sdr_cessb.h"
 #include "sdr_cw.h"
 #include "sdr_tx.h"
@@ -40,6 +41,7 @@ enum {
     HOSTLINK_EXT_CMD_IDX_AUDIO     = 4,
     HOSTLINK_EXT_CMD_IDX_DEMOD_TAP = 5,
     HOSTLINK_EXT_CMD_IDX_TELEMETRY = 6,
+    HOSTLINK_EXT_CMD_IDX_AGC       = 7,
 };
 
 /* Opens the page; a command block is ignored until this matches. */
@@ -67,6 +69,7 @@ static void hostlink_ext_stream(uint32_t value);
 static void hostlink_ext_audio(uint32_t value);
 static void hostlink_ext_demod_tap(uint32_t value);
 static void hostlink_ext_telemetry(uint32_t value);
+static void hostlink_ext_agc(uint32_t value);
 
 static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_TX_FILTER] = hostlink_ext_tx_filter,
@@ -76,6 +79,7 @@ static void (*const s_cmd_handlers[HOSTLINK_EXT_CMD_WORDS])(uint32_t) = {
     [HOSTLINK_EXT_CMD_IDX_AUDIO]     = hostlink_ext_audio,
     [HOSTLINK_EXT_CMD_IDX_DEMOD_TAP] = hostlink_ext_demod_tap,
     [HOSTLINK_EXT_CMD_IDX_TELEMETRY] = hostlink_ext_telemetry,
+    [HOSTLINK_EXT_CMD_IDX_AGC]       = hostlink_ext_agc,
 };
 
 bool App_HostLinkExt_Write(uint16_t reg, const uint8_t *data, size_t len) {
@@ -214,6 +218,22 @@ static void hostlink_ext_telemetry(uint32_t value) {
         LOG_INFO("telemetry profile 1 selects custom framing");
     }
     App_Telemetry_SetProfile(profile);
+}
+
+/* AGC: bits 0..7 = noise threshold delta in dB (0..50, clamped); the remaining
+ * bits are reserved for future AGC settings. */
+static void hostlink_ext_agc(uint32_t value) {
+    uint32_t db;
+
+    if (value == 0xFFFFFFFFu) {
+        return;
+    }
+    db = value & 0xFFu;
+    if (db > 50u) {
+        db = 50u;
+    }
+    Sdr_AGC_SetNoiseDeltaDb((float)db);
+    LOG_DEBUG("agc noise delta %u dB", (unsigned)db);
 }
 
 static void hostlink_ext_task(void) {

@@ -39,6 +39,8 @@
  *   idx 6, 0x4118  telemetry profile: bits 0..7, 0 = OEM (default),
  *                  1 = new format. Profile 1 also switches the stream to the
  *                  custom framing the new packet needs.
+ *   idx 7, 0x411C  AGC: bits 0..7 = noise threshold delta in dB (0..50,
+ *                  clamped); other bits reserved for future AGC settings
  */
 
 int App_HostLinkExt_Init(void);

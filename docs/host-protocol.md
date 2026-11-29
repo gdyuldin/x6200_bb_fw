@@ -130,6 +130,8 @@ Current extended-page commands:
 | `0x410C` | stream framing: 0 = default, 1 = custom (host audio stream) |
 | `0x4110` | host audio routes: bit mask of `DEMOD`/`PLAY`/`MIC`/`TXIN` |
 | `0x4114` | demod stream tap: 0 = raw demodulated audio (before the voice blocks), 1 = processed audio (after the voice blocks) |
+| `0x4118` | telemetry profile: 0 = OEM packet (default), 1 = new packet; the new packet also selects the custom stream framing |
+| `0x411C` | AGC: bits 0..7 = noise threshold delta in dB (0..50, clamped); the remaining bits are reserved for future AGC settings |
 
 The TX filter is valid for `50..5900 Hz` edges with at least `50 Hz` between them.
 An invalid word, and the `0xFFFFFFFF` "not sent" sentinel, is ignored and the
