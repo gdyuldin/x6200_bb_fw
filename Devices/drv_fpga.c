@@ -252,15 +252,21 @@ static struct {
 /* DTCM raw window (DSP window): I and Q in separate buffers, Q1.31. Default
  * .bss lands in DTCMRAM per the linker script, so these stay in DTCM. The
  * deinterleave happens in the PE10 ISR, so the consumer reads contiguous I and
- * Q without an extra pass. Generation-only invalidation, no large memset under
- * IRQ lock: incremented after the new sample-rate control frame has actually
- * been sent. */
+ * Q without an extra pass. wr_total is monotonic; wr is its ring index for
+ * cheap wrapping. valid_from is the monotonic first sample of the current
+ * valid epoch: everything below it is the transition after the last branch or
+ * rate commit. Generation-only invalidation, no large memset under IRQ lock:
+ * the new epoch starts after the matching control frame has actually been
+ * sent. */
 static struct {
     int32_t           i[DRV_FPGA_RAW_WINDOW_SAMPLES];
     int32_t           q[DRV_FPGA_RAW_WINDOW_SAMPLES];
     volatile uint32_t wr;
+    volatile uint32_t wr_total;
     volatile uint32_t generation;
-    volatile bool     invalidate_pending;
+    uint32_t          valid_from;
+    uint32_t          epoch_m;
+    uint8_t           epoch_fftdec;
 } s_raw;
 
 /* TX staging: I and Q in separate buffers (Q1.31), filled by the TX chain
@@ -647,6 +653,7 @@ static void fpga_service_rx(void) {
         fpga_store_raw(&wr, i, q);
     }
     s_raw.wr = wr;
+    s_raw.wr_total += count;
     s_count.samples += count;
 }
 
@@ -724,17 +731,26 @@ static void fpga_sample_rate_config(uint8_t fftdec) {
     s_state.fftdec = fftdec;
 }
 
+/* Start a new valid raw epoch at the committed branch/rate. The next samples
+ * up to valid_from are the RX filter transition; consumers must skip them.
+ * Runs under the IRQ mask held by Drv_Fpga_Service. */
+static void fpga_raw_start_epoch(void) {
+    s_raw.generation++;
+    s_raw.valid_from   = s_raw.wr_total + DRV_FPGA_RX_SETTLE_SAMPLES;
+    s_raw.epoch_m      = s_state.m_samples;
+    s_raw.epoch_fftdec = s_state.fftdec;
+}
+
 static void fpga_service_deferred(void) {
     if (s_cmd.update_pending) {
         bool requested_tx;
+        bool starting_rx;
+        bool rate_committed = false;
 
         s_cmd.update_pending = false;
         requested_tx         = s_state.tx_active_requested;
+        starting_rx          = !requested_tx && s_state.tx_active;
 
-        /* Start a new raw generation on the TX->RX switch. */
-        if (!requested_tx && s_state.tx_active) {
-            s_raw.generation++;
-        }
         fpga_send_control_frame();
 
         /* The frame above carries the requested branch. The sample branch and
@@ -751,17 +767,22 @@ static void fpga_service_deferred(void) {
         if (!requested_tx) {
             /* Back in RX: commit the RX fftdec accumulated while transmitting.
              * The frame already carried the same value, so the next tick reads
-             * the new M. Bump the raw generation only when the rate actually
-             * changed, so RX consumers resync the raw ring. */
-            s_raw.invalidate_pending = false;
+             * the new M. */
             if (s_state.fftdec_requested != s_state.fftdec) {
                 fpga_sample_rate_config(s_state.fftdec_requested);
-                s_raw.generation++;
+                rate_committed = true;
             }
         }
-        /* While TX is active the RX fftdec request stays pending (and
-         * invalidate_pending stays set) until the return to RX; the TX branch
-         * always runs at 48 kHz regardless of host rate changes. */
+        /* While TX is active the RX fftdec request stays pending (in
+         * fftdec_requested) until the return to RX; the TX branch always runs at
+         * 48 kHz regardless of host rate changes. */
+
+        /* One epoch bump per transition: TX->RX plus a pending rate change are
+         * committed together above, so they share a single valid_from. RX->TX
+         * does not invalidate the raw stream: it is not written in TX. */
+        if (starting_rx || rate_committed) {
+            fpga_raw_start_epoch();
+        }
         return;
     }
     if (s_cmd.status_request) {
@@ -845,8 +866,9 @@ int Drv_Fpga_Init(const DrvFpgaCalib *calib) {
     s_state.tx_active             = false;
     s_state.tx_active_requested   = false;
     s_raw.wr                      = 0u;
+    s_raw.wr_total                = 0u;
     s_raw.generation              = 0u;
-    s_raw.invalidate_pending      = false;
+    s_raw.valid_from              = 0u;
     s_tx.rd                       = 0u;
     s_tx.wr                       = 0u;
     s_tx_gain_q15                 = 32768;
@@ -865,6 +887,8 @@ int Drv_Fpga_Init(const DrvFpgaCalib *calib) {
     s_tx_mute_ticks               = 0u;
     s_state.fftdec_requested      = DRV_FPGA_FFTDEC_DEFAULT;
     fpga_sample_rate_config(DRV_FPGA_FFTDEC_DEFAULT);
+    s_raw.epoch_m                 = s_state.m_samples;
+    s_raw.epoch_fftdec            = s_state.fftdec;
 
     fpga_bus_send_opcode(DRV_FPGA_OP_RX_RESET_OFF);
     fpga_bus_send_opcode(DRV_FPGA_OP_TX_RESET_OFF);
@@ -974,7 +998,6 @@ void Drv_Fpga_SetSampleRate(uint8_t fftdec) {
      * once the matching control frame has left the bus. */
     if (fftdec != s_state.fftdec_requested) {
         s_state.fftdec_requested  = fftdec;
-        s_raw.invalidate_pending  = (fftdec != s_state.fftdec);
         s_cmd.update_pending      = true;
     }
     Bsp_Irq_Restore(primask);
@@ -1129,6 +1152,21 @@ const DrvFpgaRawWindow *Drv_Fpga_GetRawWindow(void) {
 
 uint32_t Drv_Fpga_GetPos(void) {
     return s_raw.wr;
+}
+
+void Drv_Fpga_GetRawEpoch(DrvFpgaRawEpoch *out) {
+    uint32_t primask;
+
+    if (out == 0) {
+        return;
+    }
+    primask            = Bsp_Irq_Save();
+    out->generation    = s_raw.generation;
+    out->write_pos     = s_raw.wr_total;
+    out->valid_from    = s_raw.valid_from;
+    out->samples_per_tick = s_raw.epoch_m;
+    out->fftdec        = s_raw.epoch_fftdec;
+    Bsp_Irq_Restore(primask);
 }
 
 uint8_t Drv_Fpga_GetFftdec(void) {

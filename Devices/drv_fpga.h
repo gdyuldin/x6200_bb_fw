@@ -63,6 +63,10 @@
  *  Drv_Fpga_GetStreamGeneration()
  *                              — bumped on every active branch or M change, so a
  *                               rate validator can discard a straddling window.
+ *  Drv_Fpga_GetRawEpoch()      — one consistent snapshot of the raw ring epoch:
+ *                               generation, monotonic write position, first
+ *                               valid sample and the M/fftdec it runs at. See
+ *                               the raw ring contract below.
  */
 
 /* Bus opcodes. */
@@ -100,6 +104,11 @@
 #define DRV_FPGA_RAW_WINDOW_SAMPLES \
     (2u * DRV_CODEC_BLOCK_FRAMES * DRV_FPGA_SAMPLES_PER_TICK_BASE)
 
+/* Samples the RX CICcomp FIR needs to settle after a branch or rate commit:
+ * its full impulse response (256 taps / decimate 2). Divisible by every M
+ * (8/4/2/1), so a new valid epoch always starts on a tick boundary. */
+#define DRV_FPGA_RX_SETTLE_SAMPLES 128u
+
 /*
  * I/Q sample format: the FPGA sends/receives 24-bit samples, left-justified
  * into the top 24 bits of an int32 -> Q1.31 (bit31 = sign, full CMSIS q31
@@ -112,6 +121,23 @@ typedef struct {
     const int32_t *q;     /* Q samples, Q1.31 */
     uint32_t       count; /* complex samples in the window */
 } DrvFpgaRawWindow;
+
+/*
+ * One consistent snapshot of the raw ring epoch, taken under the interrupt
+ * mask. generation/write_pos/valid_from are monotonic sample positions; the
+ * ring index is (pos & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1)). Samples below
+ * valid_from are the transition after the last branch or rate commit and must
+ * not be consumed. Positions may be ahead of write_pos: test "settling" with
+ * (int32_t)(write_pos - valid_from) < 0. samples_per_tick and fftdec describe
+ * the rate the epoch's samples were written with.
+ */
+typedef struct {
+    uint32_t generation;       /* epoch counter; changed means a new epoch */
+    uint32_t write_pos;        /* monotonic position of the next write */
+    uint32_t valid_from;       /* monotonic first valid sample of this epoch */
+    uint32_t samples_per_tick; /* M of this epoch */
+    uint8_t  fftdec;           /* fftdec of this epoch */
+} DrvFpgaRawEpoch;
 
 /*
  * Per-unit FPGA calibration bytes, copied from the EEPROM calib region at init.
@@ -187,17 +213,25 @@ uint32_t Drv_Fpga_SampleCount(void);
  * Extension points for the consumers. The raw (DSP) window keeps I and Q in
  * separate buffers, so the consumer works on contiguous I and Q arrays without
  * an extra deinterleave pass. All buffers are owned by the driver; the consumer
- * only reads and keeps its own offset. Drv_Fpga_GetPos() returns the raw write
- * index so the consumer can follow the ring independently.
+ * only reads and keeps its own monotonic position. Drv_Fpga_GetRawEpoch() is
+ * the intended way to follow the ring and to observe epoch changes: it returns
+ * generation, write position, valid_from and the epoch's M/fftdec in one
+ * snapshot, so a consumer never reads a mismatched pair. Any new raw consumer
+ * must skip samples below valid_from, otherwise it sees the post-switch
+ * transient again.
  */
 /* Returns the driver-owned raw window view. The struct itself is constant
  * (buffer pointers and count never change); only the buffer contents are
  * updated by the PE10 ISR. Do not modify the returned struct. */
 const DrvFpgaRawWindow *Drv_Fpga_GetRawWindow(void);
+/* Legacy raw ring index (masked, not monotonic); kept for debug. New consumers
+ * use Drv_Fpga_GetRawEpoch(). */
 uint32_t Drv_Fpga_GetPos(void);
-/* Incremented when the raw ring contents become invalid (e.g. after fftdec
- * changes and the new control frame has been sent). Consumers compare their
- * saved value and resync to Drv_Fpga_GetPos() on a change. */
+/* Consistent raw epoch snapshot under the interrupt mask. out must not be
+ * null. */
+void     Drv_Fpga_GetRawEpoch(DrvFpgaRawEpoch *out);
+/* Incremented when the raw ring starts a new valid epoch (after a branch or rate
+ * commit). Prefer the generation field of Drv_Fpga_GetRawEpoch(). */
 uint32_t Drv_Fpga_GetRawGeneration(void);
 
 /* Monotonic counter bumped whenever the active branch (TX/RX) or the samples

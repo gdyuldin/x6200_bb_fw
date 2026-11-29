@@ -38,10 +38,6 @@
 #define SDR_RX_IQ_LAG_BLOCKS   1u
 #define SDR_RX_IQ_RING_MASK    (DRV_FPGA_RAW_WINDOW_SAMPLES - 1u)
 
-/* Ignore this many 48 kHz audio frames (FPGA ticks) of raw I/Q after an fftdec
- * generation change, then fade the raw I/Q back in over the following block. */
-#define SDR_RX_FFTDEC_SKIP_FRAMES 96u
-
 #define SDR_RX_AUDIO_48_KHZ BOARD_AUDIO_SAMPLE_RATE_HZ
 #define SDR_RX_AUDIO_24_KHZ (BOARD_AUDIO_SAMPLE_RATE_HZ / 2u)
 #define SDR_RX_AUDIO_12_KHZ (BOARD_AUDIO_SAMPLE_RATE_HZ / 4u)
@@ -129,10 +125,8 @@ static bool     s_pending_config_valid;
 /* Driver-owned constant view; only the buffer contents are live. */
 static const DrvFpgaRawWindow *iq_data;
 
-static bool     s_iq_started;
-static uint32_t s_iq_r;
+static uint32_t s_iq_rd_total;
 static uint32_t s_raw_gen_seen;
-static uint32_t s_skip_frames;
 static bool     s_fade_pending;
 static float    s_iq_i[DRV_CODEC_BLOCK_FRAMES * 8] __attribute__((aligned(32)));
 static float    s_iq_q[DRV_CODEC_BLOCK_FRAMES * 8] __attribute__((aligned(32)));
@@ -225,7 +219,7 @@ static void radio_convert(uint32_t from, uint32_t count) {
 }
 
 /* Fade a freshly converted raw I/Q block from 0 to 1. Runs only on the first
- * block after the fftdec skip window, so the source is attenuated before the
+ * block after the epoch's valid_from, so the source is attenuated before the
  * decimation and demodulation stages. `full` is the nominal block size and is
  * used as the ramp denominator so the last sample reaches full scale. */
 static void radio_apply_fade(uint32_t count, uint32_t full) {
@@ -364,21 +358,22 @@ void Sdr_Rx_SetConfig(const SdrRxCfg *cfg) {
  * runs in the I2S DMA ISR.
  */
 static bool radio_read_iq(Sdr_IQ_Data *out) {
-    uint32_t m     = Drv_Fpga_GetSamplesPerTick();
-    uint32_t block = DRV_CODEC_BLOCK_FRAMES * m;
-    uint32_t w     = Drv_Fpga_GetPos();
-    uint32_t gen   = Drv_Fpga_GetRawGeneration();
-    uint32_t delta;
+    DrvFpgaRawEpoch epoch;
+    uint32_t        m;
+    uint32_t        block;
+    uint32_t        delta;
 
     out->i    = s_iq_i;
     out->q    = s_iq_q;
     out->size = 0u;
 
-    if (gen != s_raw_gen_seen) {
-        /* The raw ring was invalidated: the driver has sent the new control
-         * frame and committed the active fftdec/M. Commit the staged snapshot
-         * now, in step with the generation change, so the DSP filters and the
-         * SdrRxCfg subscribers are not moved ahead of the hardware. */
+    Drv_Fpga_GetRawEpoch(&epoch);
+
+    if (epoch.generation != s_raw_gen_seen) {
+        /* The raw ring started a new valid epoch: the driver has sent the new
+         * control frame and committed the active M/fftdec. Commit the staged
+         * snapshot now, in step with the hardware, so the DSP filters and the
+         * SdrRxCfg subscribers are not moved ahead of it. */
         if (s_pending_config_valid) {
             SdrRxCfg cfg;
             uint32_t key = Bsp_Irq_SaveLow();
@@ -390,68 +385,48 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
             rx_cfg_commit(&cfg);
         }
 
-        s_raw_gen_seen = gen;
-        s_iq_started   = true;
-        s_iq_r         = w;
-        s_skip_frames  = SDR_RX_FFTDEC_SKIP_FRAMES;
-        s_fade_pending = false;
-        /* The driver commits M together with the generation bump, but this
-         * ISR may have read the previous value before that commit. */
-        m     = Drv_Fpga_GetSamplesPerTick();
-        block = DRV_CODEC_BLOCK_FRAMES * m;
+        s_raw_gen_seen = epoch.generation;
+        s_iq_rd_total  = epoch.valid_from;
+        s_fade_pending = true;
     }
 
-    if (!s_iq_started) {
-        s_iq_r       = (w - SDR_RX_IQ_LAG_BLOCKS * block) & SDR_RX_IQ_RING_MASK;
-        s_iq_started = true;
-    }
+    m     = epoch.samples_per_tick;
+    block = DRV_CODEC_BLOCK_FRAMES * m;
 
-    delta = (w - s_iq_r) & SDR_RX_IQ_RING_MASK;
-
-    if (delta == 0u) {
+    /* valid_from may be ahead of the write position while the RX filter
+     * settles; return and retry on a later call. */
+    if ((int32_t)(epoch.write_pos - epoch.valid_from) < 0) {
         return false;
     }
 
-    if (s_skip_frames > 0u) {
-        /* Drop all raw I/Q accumulated since the last call and
-         * count it in 48 kHz frames (one frame per FPGA tick). */
-        uint32_t frames = delta / m;
-
-        if (frames > 0u) {
-            s_iq_r = (s_iq_r + delta) & SDR_RX_IQ_RING_MASK;
-            s_skip_frames = (s_skip_frames > frames) ?
-                            (s_skip_frames - frames) : 0u;
-            if (s_skip_frames == 0u) {
-                s_fade_pending = true;
-            }
-        }
-        return false;
-    }
-
+    delta = epoch.write_pos - s_iq_rd_total;
     if (delta > DRV_FPGA_RAW_WINDOW_SAMPLES - block) {
-        /* Writer has run far ahead of the reader; resync and drop stale
-         * samples. Strict > keeps the nominal one-block lag valid at
+        /* Writer has run far ahead of the reader; drop stale samples and keep
+         * one block of lag, then read the newest complete block in this same
+         * call. Returning here would re-trigger the resync on the next call
+         * when block is half the ring (fftdec 0), so the reader would never
+         * catch up. Strict > keeps the nominal one-block lag valid at
          * fftdec = 0, where block is exactly half the ring. */
-        s_iq_r = (w - SDR_RX_IQ_LAG_BLOCKS * block) & SDR_RX_IQ_RING_MASK;
-        return false;
+        s_iq_rd_total = epoch.write_pos - SDR_RX_IQ_LAG_BLOCKS * block;
+        delta         = SDR_RX_IQ_LAG_BLOCKS * block;
     }
 
     if (delta >= block) {
-        radio_convert(s_iq_r, block);
+        radio_convert(s_iq_rd_total, block);
         if (s_fade_pending) {
             radio_apply_fade(block, block);
             s_fade_pending = false;
         }
-        s_iq_r    = (s_iq_r + block) & SDR_RX_IQ_RING_MASK;
+        s_iq_rd_total += block;
         out->size = block;
         return true;
     }
 
     if (delta == block - 1u) {
         /* One sample short: restore it by linear interpolation between its
-         * neighbours and advance the read index by one sample less, so the lag
-         * recovers by one sample per call. */
-        radio_convert(s_iq_r, block - 1u);
+         * neighbours and advance the read position by one sample less, so the
+         * lag recovers by one sample per call. */
+        radio_convert(s_iq_rd_total, block - 1u);
         s_iq_i[block - 1u] = s_iq_i[block - 2u];
         s_iq_q[block - 1u] = s_iq_q[block - 2u];
         s_iq_i[block - 2u] = 0.5f * (s_iq_i[block - 3u] + s_iq_i[block - 1u]);
@@ -460,7 +435,7 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
             radio_apply_fade(block, block);
             s_fade_pending = false;
         }
-        s_iq_r    = (s_iq_r + block - 1u) & SDR_RX_IQ_RING_MASK;
+        s_iq_rd_total += block - 1u;
         out->size = block;
         return true;
     }
@@ -469,14 +444,16 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
 }
 
 void Sdr_Rx_Init(void) {
+    DrvFpgaRawEpoch epoch;
+
     Sdr_Audio_Decim_Init(&s_decim_48_24, s_decim_48_24_state);
     Sdr_Audio_Interp_Init12To24(&s_interp_12_24, s_interp_12_24_state);
     Sdr_Audio_Interp_Init24To48(&s_interp_24_48, s_interp_24_48_state);
 
-    iq_data        = Drv_Fpga_GetRawWindow();
-    s_iq_started   = false;
-    s_raw_gen_seen = Drv_Fpga_GetRawGeneration();
-    s_skip_frames  = 0u;
+    iq_data = Drv_Fpga_GetRawWindow();
+    Drv_Fpga_GetRawEpoch(&epoch);
+    s_raw_gen_seen = epoch.generation;
+    s_iq_rd_total  = epoch.valid_from;
     s_fade_pending = false;
 
     s_pending_config_valid = false;

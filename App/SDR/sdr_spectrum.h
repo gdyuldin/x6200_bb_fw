@@ -40,6 +40,10 @@ void Sdr_Spectrum_Init(void);
  * transaction. The filter pair is the RX passband in Hz (low = HPF edge,
  * high = LPF edge). */
 void Sdr_Spectrum_SetModulation(SdrModulation modulation);
+/* Request the RX fftdec. The display keeps its current bin mapping and filters
+ * until the driver commits the matching raw epoch; the active rate is then
+ * adopted from Drv_Fpga_GetRawEpoch(). In TX the display keeps the TX fftdec
+ * and offset. */
 void Sdr_Spectrum_SetFftdec(uint8_t fftdec);
 /* Spectrum zoom exponent (host fftzoomcw). The display runs on data decimated by
  * 2^n; n is clamped to SDR_SPECTRUM_ZOOM_MAX_STAGES. Applied only in RX for the
@@ -64,13 +68,15 @@ uint8_t Sdr_Spectrum_Get_Bw_Exp(void);
 void Sdr_Spectrum_NotifyRetune(void);
 
 /* Called from the I2S DMA callback after the TX block is filled. Copies new
- * raw I/Q from the FPGA ring into the spectrum accumulation buffer. In TX mode
- * it returns immediately; the TX signal is fed by Sdr_Spectrum_AppendTx. */
+ * raw I/Q from the FPGA ring into the spectrum accumulation buffer, starting at
+ * the epoch's valid_from. In TX mode it returns immediately; the TX signal is
+ * fed by Sdr_Spectrum_AppendTx. */
 void Sdr_Spectrum_Process(void);
 
 /* Select TX spectrum mode. In TX the display shows the generated TX signal and
- * uses the TX dB offset; the raw ring is not read. In RX the next Process call
- * resyncs to the current raw write position. */
+ * uses the TX dB offset; the raw ring is not read. On the return to RX the next
+ * Process call starts a new accumulation at the epoch's valid_from and resets
+ * the zoom cascade. */
 void Sdr_Spectrum_SetTxMode(bool tx);
 
 /* Append count float TX I/Q samples (interleaved internally) to the spectrum
@@ -84,7 +90,7 @@ const float Sdr_Spectrum_Get_S_meter(void);
 
 /* Latest noise-floor estimate in the demodulation passband (10*log10 of power,
  * no display offset) and its validity. Valid only in RX while the estimator
- * runs; false in TX and right after a generation change (first frame skipped).
+ * runs; false in TX and until the first full frame after an epoch change.
  * Written in the spectrum task context, read from the AGC in the I2S ISR. */
 float Sdr_Spectrum_Get_Noise_Db(void);
 float Sdr_Spectrum_Get_Noise_Lin(void);

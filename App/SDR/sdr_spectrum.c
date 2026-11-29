@@ -75,7 +75,7 @@ static const DrvFpgaRawWindow *s_raw_iq;
  * I2S DMA ISR, reset to 0 on a rate/grid/mode change to start a new epoch whose
  * first frames warm up from zero. */
 static volatile uint32_t s_iq_w;
-static uint32_t          s_raw_r;
+static uint32_t          s_raw_r_total;
 static uint32_t          s_raw_gen_seen;
 /* TX mode: the raw ring is not read; the DMA-side AppendTx fills s_iq_buf with
  * the generated TX signal instead. Set/cleared under Bsp_Irq_SaveLow. */
@@ -99,7 +99,11 @@ static float          s_noise_alpha;
  * from the I2S DMA ISR, so keep the fields volatile until decimation/filtering
  * actually consumes them there. */
 static volatile SdrModulation s_modulation;
-static volatile uint8_t       s_fftdec;
+/* Requested RX fftdec vs the one the display actually runs at. The request is
+ * stored without touching the bin mapping; the active value is adopted from the
+ * raw epoch on the commit, keeping the scale and filters behind the hardware. */
+static uint8_t                s_pending_fftdec;
+static volatile uint8_t       s_active_fftdec;
 static volatile int32_t       s_filter_low_hz;
 static volatile int32_t       s_filter_high_hz;
 
@@ -132,7 +136,7 @@ static float s_zoom_b[DRV_FPGA_RAW_WINDOW_SAMPLES / 2u] BSP_RAM_D1_BSS_32;
 /* fftdec the display actually runs at: the TX branch is fixed at the maximum
  * fftdec (48 kHz), RX uses the committed RX value. */
 static uint8_t effective_fftdec(void) {
-    return s_tx_mode ? DRV_FPGA_FFTDEC_MAX : s_fftdec;
+    return s_tx_mode ? DRV_FPGA_FFTDEC_MAX : s_active_fftdec;
 }
 
 /* Sample rate the display FFT actually runs at: the FPGA rate halved once per
@@ -283,11 +287,15 @@ void Sdr_Spectrum_SetModulation(SdrModulation modulation) {
 }
 
 void Sdr_Spectrum_SetFftdec(uint8_t fftdec) {
-    /* RX value only. In TX the display keeps the TX offset and TX fftdec, so a
-     * host rate change while transmitting does not disturb the display. */
-    s_fftdec = fftdec;
-    if (!s_tx_mode) {
-        update_filters();
+    if (fftdec > DRV_FPGA_FFTDEC_MAX) {
+        fftdec = DRV_FPGA_FFTDEC_MAX;
+    }
+    /* RX value only, stored as a request: the active rate and the bin mapping
+     * change when the driver commits the raw epoch, so the scale never runs
+     * ahead of the hardware. In TX the display keeps the TX offset and TX
+     * fftdec, so a host rate change while transmitting does not disturb it. */
+    if (fftdec != s_pending_fftdec) {
+        s_pending_fftdec = fftdec;
     }
 }
 
@@ -376,27 +384,18 @@ static void iq_ring_write(float i, float q) {
 }
 
 /* Copy the newest `floats` ring floats into dst, wrapping through the ring.
- * When fewer than `floats` were written since the last flush the leading part
- * is zeroed, so a frame is always available while the stream warms up. Returns
- * the number of real (non-zero-padded) floats copied. Call with the appender
- * masked. */
-static uint32_t iq_ring_read_last(float *dst, uint32_t floats) {
-    uint32_t have  = (s_iq_w < floats) ? s_iq_w : floats;
-    uint32_t pad   = floats - have;
-    uint32_t start = (s_iq_w - have) & (SDR_SPECTRUM_IQ_BUF_FLOATS - 1u);
+ * Caller guarantees s_iq_w >= floats and masks the appender. */
+static void iq_ring_read_last(float *dst, uint32_t floats) {
+    uint32_t start = (s_iq_w - floats) & (SDR_SPECTRUM_IQ_BUF_FLOATS - 1u);
     uint32_t first = SDR_SPECTRUM_IQ_BUF_FLOATS - start;
 
-    if (pad != 0u) {
-        memset(dst, 0, sizeof(float) * pad);
+    if (first > floats) {
+        first = floats;
     }
-    if (first > have) {
-        first = have;
+    memcpy(dst, &s_iq_buf[start], sizeof(float) * first);
+    if (floats > first) {
+        memcpy(dst + first, s_iq_buf, sizeof(float) * (floats - first));
     }
-    memcpy(dst + pad, &s_iq_buf[start], sizeof(float) * first);
-    if (have > first) {
-        memcpy(dst + pad + first, s_iq_buf, sizeof(float) * (have - first));
-    }
-    return have;
 }
 
 void Sdr_Spectrum_AppendTx(const float *i, const float *q, uint32_t count) {
@@ -468,10 +467,9 @@ static void spectrum_append(uint32_t from,
 }
 
 void Sdr_Spectrum_Process(void) {
-    uint32_t         raw_wr;
-    uint32_t         delta;
-    uint32_t         count;
-    uint32_t         gen;
+    DrvFpgaRawEpoch epoch;
+    uint32_t        delta;
+    uint32_t        count;
 
     /* In TX the raw ring is not updated; the generated TX signal is appended by
      * Sdr_Spectrum_AppendTx from the same DMA callback. */
@@ -479,37 +477,39 @@ void Sdr_Spectrum_Process(void) {
         return;
     }
 
-    if (s_resync_pending) {
-        /* Returning to RX: start from the current raw write position so data
-         * from before TX is never read. */
+    Drv_Fpga_GetRawEpoch(&epoch);
+
+    if (s_resync_pending || epoch.generation != s_raw_gen_seen) {
+        /* New raw epoch, or return from TX: adopt the committed rate, start a
+         * fresh accumulation at the first valid sample and drop the zoom IIR
+         * state that was gathered at the previous rate. The previous published
+         * frame is held until a full window of new data has accumulated. */
         s_resync_pending = false;
+        s_raw_gen_seen   = epoch.generation;
+        s_active_fftdec  = epoch.fftdec;
+        s_raw_r_total    = epoch.valid_from;
         s_iq_w           = 0u;
-        s_raw_r          = Drv_Fpga_GetPos();
-        s_raw_gen_seen   = Drv_Fpga_GetRawGeneration();
-        s_noise_skip     = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
-        return;
-    }
-
-    gen = Drv_Fpga_GetRawGeneration();
-    if (gen != s_raw_gen_seen) {
-        /* Raw ring invalidated (fftdec changed and control frame sent). Start a
-         * new epoch and resync to the current write position. */
-        s_raw_gen_seen = gen;
-        s_iq_w         = 0u;
-        s_raw_r        = Drv_Fpga_GetPos();
-        s_noise_skip   = SDR_SPECTRUM_NOISE_SKIP_FRAMES;
-        /* The input rate changed; restart the active zoom stages. */
         zoom_reset_stages(0u, s_zoom_active);
+        /* valid_from already excludes the post-switch transient, so the noise
+         * estimator seeds on the first full frame instead of skipping one. */
+        s_noise_skip = 0u;
+        s_noise_warm = false;
+        update_filters();
         return;
     }
 
-    raw_wr = Drv_Fpga_GetPos();
-    delta  = (raw_wr - s_raw_r) & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1u);
+    /* valid_from may be ahead of the write position while the RX filter
+     * settles; wait until the first valid sample exists. */
+    if ((int32_t)(epoch.write_pos - epoch.valid_from) < 0) {
+        return;
+    }
+
+    delta = epoch.write_pos - s_raw_r_total;
     if (delta <= SDR_SPECTRUM_RAW_LAG) {
         return;
     }
 
-    count  = delta - SDR_SPECTRUM_RAW_LAG;
+    count = delta - SDR_SPECTRUM_RAW_LAG;
     /* The zoom cascade decimates by 2 per stage anchored on the block it is
      * handed (Sdr_IirDecim_Process keeps every 2nd sample from the block start),
      * so the decimation grid only stays uniform while each appended block is a
@@ -522,8 +522,8 @@ void Sdr_Spectrum_Process(void) {
         return;
     }
 
-    spectrum_append(s_raw_r, count);
-    s_raw_r = (s_raw_r + count) & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1u);
+    spectrum_append(s_raw_r_total, count);
+    s_raw_r_total += count;
 }
 
 /* Independent noise-floor estimate from the RX spectrum. Per-bin power is
@@ -554,9 +554,9 @@ static void noise_update(void) {
     }
 
     /* Seed on the first frame instead of averaging from zero, so the window
-     * minimum is not biased down by untouched bins. Statistics are not reset on
-     * a generation change: the spectrum is the same, only the first frame after
-     * the switch is skipped to avoid its transient. */
+     * minimum is not biased down by untouched bins. The epoch reset sets
+     * s_noise_warm, because the first full frame of a new epoch is the first
+     * one whose spectrum is representative. */
     if (!s_noise_warm) {
         for (i = 0u; i < SDR_SPECTRUM_NOISE_BINS; i++) {
             s_noise_bins[i] = s_raw[i * stride];
@@ -611,7 +611,7 @@ static void noise_update(void) {
     s_noise_valid = true;
 }
 
-static void spectrum_calc(float *buf, bool full) {
+static void spectrum_calc(float *buf) {
     bool  tx     = s_tx_mode;
     /* Each fftdec step and each zoom stage halves the sample rate, so the
      * per-bin power of the decimated stream drops by a factor of two;
@@ -619,7 +619,7 @@ static void spectrum_calc(float *buf, bool full) {
      * bandwidth. */
     float offset = tx ? SDR_SPECTRUM_TX_DB_OFFSET
                       : SDR_SPECTRUM_RX_DB_OFFSET +
-                            3.0f * (float)(s_fftdec + s_zoom_active) +
+                            3.0f * (float)(s_active_fftdec + s_zoom_active) +
                             nfft_corr(SDR_SPECTRUM_DISPLAY_CORR_1024);
 
     arm_mult_f32(buf, s_hann_window, buf, s_fft_size * 2u);
@@ -638,21 +638,21 @@ static void spectrum_calc(float *buf, bool full) {
         s_db[(i + s_fft_size / 2) & (s_fft_size - 1)] = v;
     }
     /* S-meter and noise floor are RX measurements; in TX keep the last RX
-     * values and mark the noise estimate invalid for the AGC fallback. A
-     * zero-padded warm-up frame is not a valid measurement, so a partial frame
-     * keeps the previous values instead of biasing the AGC and the squelch. */
+     * values and mark the noise estimate invalid for the AGC fallback. Only
+     * full frames reach here, so every published frame is a valid
+     * measurement. */
     if (!tx) {
-        if (full) {
-            float p = 0.0f;
-            for (size_t i = s_bin_from; i <= s_bin_to; i++) {
-                p += s_raw[i];
-            }
-            if (p == 0.0f) p = 1e-4f;
-            s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET +
-                      nfft_corr(SDR_SPECTRUM_METER_CORR_1024);
-
-            noise_update();
+        float p = 0.0f;
+        for (size_t i = s_bin_from; i <= s_bin_to; i++) {
+            p += s_raw[i];
         }
+        if (p == 0.0f) {
+            p = 1e-4f;
+        }
+        s_meter = Sdr_Pow2Db(p) + SDR_SPECTRUM_RX_DB_OFFSET +
+                  nfft_corr(SDR_SPECTRUM_METER_CORR_1024);
+
+        noise_update();
     } else {
         s_noise_valid = false;
     }
@@ -661,11 +661,13 @@ static void spectrum_calc(float *buf, bool full) {
 /* 40 ms application task: snapshot the newest window from the ring and FFT it.
  * The window slides by however many samples arrived since the last frame, so
  * when the stream is slower than one window per period consecutive frames
- * overlap; telemetry is notified every period regardless. */
+ * overlap. A partial window is never transformed: holding the last published
+ * frame avoids the zero-padded Hann "shelf" after an epoch change, and the
+ * telemetry is not notified until a full frame exists. */
 static void Sdr_Spectrum_Task(void) {
     uint32_t key;
     uint32_t floats;
-    uint32_t have;
+    bool     full;
 
     BSP_PROF_SECTION_BEGIN(BSP_PROF_SECTION_SPECTRUM, prof_start);
 
@@ -678,28 +680,37 @@ static void Sdr_Spectrum_Task(void) {
      * few instructions long, so it is not heavy work under mask.
      */
     key  = Bsp_Irq_SaveLow();
-    have = iq_ring_read_last(s_fft_buf, floats);
+    full = s_iq_w >= floats;
+    if (full) {
+        iq_ring_read_last(s_fft_buf, floats);
+    }
     Bsp_Irq_RestoreLow(key);
 
-    spectrum_calc(s_fft_buf, have == floats);
-
-    App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_READY);
+    if (full) {
+        spectrum_calc(s_fft_buf);
+        App_Scheduler_Notify(APP_SCHED_EV_SPECTRUM_READY);
+    }
 
     BSP_PROF_SECTION_END(BSP_PROF_SECTION_SPECTRUM, prof_start);
 }
 
 void Sdr_Spectrum_Init(void) {
+    DrvFpgaRawEpoch epoch;
+
     s_fft_size = SDR_SPECTRUM_FFT_SIZE_512;
     hann_window_generate(s_fft_size);
 
     arm_cfft_init_f32(&s_cfft, s_fft_size);
 
     s_raw_iq = Drv_Fpga_GetRawWindow();
-    s_iq_w = 0u;
-    s_raw_r = Drv_Fpga_GetPos();
-    s_raw_gen_seen = Drv_Fpga_GetRawGeneration();
-    s_tx_mode = false;
-    s_resync_pending = false;
+    Drv_Fpga_GetRawEpoch(&epoch);
+    s_iq_w            = 0u;
+    s_raw_r_total     = epoch.valid_from;
+    s_raw_gen_seen    = epoch.generation;
+    s_active_fftdec   = epoch.fftdec;
+    s_pending_fftdec  = epoch.fftdec;
+    s_tx_mode         = false;
+    s_resync_pending  = false;
 
     s_noise_alpha = 1.0f - expf(-1.0f / (SDR_SPECTRUM_NOISE_AVG_TAU_S *
                                 ((float)1000.0f / (float)SDR_SPECTRUM_PERIOD_MS)));
