@@ -33,6 +33,10 @@
 
 _Static_assert(SDR_CESSB_RATE_HZ == SDR_TX_RATE_12K,
                "CESSB must run at the SSB modulator rate");
+/* Downstream consumers sample the TX audio at 24 kHz; keep the LPF edge
+ * below that Nyquist. */
+_Static_assert(SDR_TX_FILTER_MAX_HIGH_HZ < SDR_TX_RATE_48K / 4u,
+               "TX LPF edge must stay below the 24 kHz Nyquist");
 
 typedef struct {
     bool     needs_audio;

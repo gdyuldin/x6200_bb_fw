@@ -150,16 +150,20 @@ static float s_mon_audio[DRV_CODEC_BLOCK_FRAMES];
 static float s_rx_audio[DRV_CODEC_BLOCK_FRAMES];
 
 /* Host stream: the demodulated 24 kHz tap accumulator with its level
- * normalizer, and the host playback route staging into the 48 kHz DAC block. */
+ * normalizer, the current sidetone block for the AUDIO tap, and the host
+ * playback route staging into the 48 kHz DAC block. */
 typedef struct {
     float    noise_db;
     float    gain_db;
     bool     primed;
     uint32_t acc_len;
     float    acc[APP_STREAM_FRAME_SAMPLES];
+    const float *sidetone;
 } AppRadioStream;
 
 static AppRadioStream s_stream;
+static float s_stream_mix24[SDR_AUDIO_BLOCK_24K];
+static AppStreamTapPoint s_applied_tap = APP_STREAM_TAP_DEMOD;
 static int16_t s_play_i16[SDR_AUDIO_BLOCK_24K];
 static float   s_play_f24[SDR_AUDIO_BLOCK_24K];
 static float   s_play_48[DRV_CODEC_BLOCK_FRAMES];
@@ -196,6 +200,38 @@ static int16_t audio_f32_to_i16(float v) {
         s = -32768.0f;
     }
     return (int16_t)s;
+}
+
+/* Accumulate one 24 kHz block into the host DEMOD frame. Caller owns the
+ * route check and the content (raw demod or recording mix). */
+static void radio_stream_push_24k(const float *samples) {
+    int16_t pcm[APP_STREAM_FRAME_SAMPLES];
+
+    if (s_stream.acc_len + SDR_AUDIO_BLOCK_24K > APP_STREAM_FRAME_SAMPLES) {
+        s_stream.acc_len = 0u;
+    }
+    for (uint32_t i = 0u; i < SDR_AUDIO_BLOCK_24K; i++) {
+        s_stream.acc[s_stream.acc_len + i] = samples[i];
+    }
+    s_stream.acc_len += SDR_AUDIO_BLOCK_24K;
+    if (s_stream.acc_len < APP_STREAM_FRAME_SAMPLES) {
+        return;
+    }
+    s_stream.acc_len = 0u;
+
+    for (uint32_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
+        pcm[i] = audio_f32_to_i16(s_stream.acc[i]);
+    }
+    App_Stream_SendAudio(APP_STREAM_FRAME_DEMOD, pcm, APP_STREAM_FRAME_SAMPLES);
+}
+
+/* Queue silence in the recording stream so the host keeps a continuous
+ * timeline while a TX branch has no monitor audio. */
+static void radio_stream_push_silence(void) {
+    for (uint32_t i = 0u; i < SDR_AUDIO_BLOCK_24K; i++) {
+        s_stream_mix24[i] = 0.0f;
+    }
+    radio_stream_push_24k(s_stream_mix24);
 }
 
 /* Slow normalizer gain for the DEMOD stream: the spectrum noise estimate is
@@ -241,14 +277,16 @@ static float radio_stream_gain(void) {
 /* Demodulated 24 kHz tap: normalizes, accumulates a frame and queues it as a
  * DEMOD frame when the route is enabled. Runs in the I2S DMA ISR. The raw tap
  * is always normalized to a constant noise floor; the processed tap already
- * carries the AGC, so it is normalized only while the AGC is off. */
+ * carries the AGC, so it is normalized only while the AGC is off. Only the
+ * processed tap carries the CW sidetone; the raw tap stays clean for host
+ * decoding. */
 static void radio_demod_tap(SdrRxTapPoint point, const float *samples,
                             uint32_t n, void *ctx) {
-    int16_t pcm[APP_STREAM_FRAME_SAMPLES];
-    float   gain;
+    AppRadioStream *st = ctx;
+    const float    *sidetone;
+    float           gain;
 
-    (void)ctx;
-    if (n != SDR_AUDIO_BLOCK_24K) {
+    if (st == 0 || n != SDR_AUDIO_BLOCK_24K) {
         return;
     }
     if ((App_Stream_GetHostAudioRoutes() & APP_STREAM_ROUTE_DEMOD) == 0u) {
@@ -256,9 +294,6 @@ static void radio_demod_tap(SdrRxTapPoint point, const float *samples,
     }
     if (s_radio_mode != APP_RADIO_MODE_RX) {
         return;
-    }
-    if (s_stream.acc_len + n > APP_STREAM_FRAME_SAMPLES) {
-        s_stream.acc_len = 0u;
     }
 
     gain = radio_stream_gain();
@@ -269,19 +304,15 @@ static void radio_demod_tap(SdrRxTapPoint point, const float *samples,
             gain /= Sdr_AGC_Get_Off_Gain_Lin();
         }
     }
-    for (uint32_t i = 0u; i < n; i++) {
-        s_stream.acc[s_stream.acc_len + i] = samples[i] * gain;
-    }
-    s_stream.acc_len += n;
-    if (s_stream.acc_len < APP_STREAM_FRAME_SAMPLES) {
-        return;
-    }
-    s_stream.acc_len = 0u;
 
-    for (uint32_t i = 0u; i < APP_STREAM_FRAME_SAMPLES; i++) {
-        pcm[i] = audio_f32_to_i16(s_stream.acc[i]);
+    /* The sidetone is a pure tone below the 24 kHz Nyquist, so every other
+     * sample is enough; it is not scaled by the stream normalizer. */
+    sidetone = (point == SDR_RX_TAP_AUDIO) ? st->sidetone : 0;
+    for (uint32_t i = 0u; i < n; i++) {
+        s_stream_mix24[i] = samples[i] * gain +
+                            (sidetone ? sidetone[2u * i] : 0.0f);
     }
-    App_Stream_SendAudio(APP_STREAM_FRAME_DEMOD, pcm, APP_STREAM_FRAME_SAMPLES);
+    radio_stream_push_24k(s_stream_mix24);
 }
 
 /* Raw microphone tap: the left ADC at 48 kHz, decimated to 24 kHz and
@@ -460,17 +491,31 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                            void *ctx) {
     (void)ctx;
 
+    AppStreamTapPoint tap = App_Stream_GetDemodTap();
+
     /* Mirror the host tap-point setting into the RX DSP; a no-op when it has
-     * not changed. */
-    Sdr_Rx_SetAudioTapPoint(App_Stream_GetDemodTap() == APP_STREAM_TAP_AUDIO
-                                ? SDR_RX_TAP_AUDIO
-                                : SDR_RX_TAP_DEMOD);
+     * not changed. A tap switch changes the stream content, so drop any
+     * partial frame. */
+    Sdr_Rx_SetAudioTapPoint(tap == APP_STREAM_TAP_AUDIO ? SDR_RX_TAP_AUDIO
+                                                        : SDR_RX_TAP_DEMOD);
+    if (tap != s_applied_tap) {
+        s_applied_tap    = tap;
+        s_stream.acc_len = 0u;
+    }
 
     float *sidetone = Sdr_CW_KeyerUpdate();
+    s_stream.sidetone = sidetone;
 
     s_aic_samples += n_samples;
 
     bool out_filled = false;
+
+    /* The AUDIO tap is the recording stream: it carries the local monitor
+     * content in both directions. */
+    bool stream_record = tap == APP_STREAM_TAP_AUDIO &&
+                         (App_Stream_GetHostAudioRoutes() &
+                          APP_STREAM_ROUTE_DEMOD) != 0u &&
+                         n_samples == DRV_CODEC_BLOCK_FRAMES;
 
     /* TX modulation mode: inactive VFO when split, active VFO otherwise. Only
      * the modulator consumes it; RX demodulation and the spectrum keep the
@@ -625,6 +670,9 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                                 s_tx_pub_f_q);
             App_Radio_TxPublish(s_tx_pub_f_i, s_tx_pub_f_q,
                                 DRV_CODEC_BLOCK_FRAMES);
+            if (stream_record) {
+                radio_stream_push_silence();
+            }
         } else if (s_tx_source == APP_PTT_SOURCE_ATU_TUNE ||
             s_tx_source == APP_PTT_SOURCE_SWR_SCAN) {
             /* Tune carrier: no modulator, no monitor audio. The envelope
@@ -634,6 +682,9 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                                     s_tx_pub_f_q);
             App_Radio_TxPublish(s_tx_pub_f_i, s_tx_pub_f_q,
                                 DRV_CODEC_BLOCK_FRAMES);
+            if (stream_record) {
+                radio_stream_push_silence();
+            }
         } else {
             Sdr_Tx_Process(s_in_audio, DRV_CODEC_BLOCK_FRAMES, s_tx_mode,
                            tx_in == APP_RADIO_TX_IN_MIC || txin_active,
@@ -652,8 +703,14 @@ static void radio_block_cb(const int32_t *in_audio_buf, int32_t *out_audio_buf, 
                 if (sidetone) {
                     sample += sidetone[i];
                 }
+                if (stream_record && (i & 1u) == 0u) {
+                    s_stream_mix24[i >> 1] = sample;
+                }
                 out_audio_buf[2u * i] = clip_q63_to_q31(sample * left_audio_out_k);
                 out_audio_buf[2u * i + 1] = clip_q63_to_q31(sample * right_audio_out_k);
+            }
+            if (stream_record) {
+                radio_stream_push_24k(s_stream_mix24);
             }
             out_filled = true;
         }
@@ -935,7 +992,7 @@ int App_Radio_Init(void) {
     Sdr_AudioEq_Init();
     Sdr_Notch_Init();
     Sdr_Rx_Init();
-    Sdr_Rx_SetAudioTap(radio_demod_tap, 0);
+    Sdr_Rx_SetAudioTap(radio_demod_tap, &s_stream);
     Sdr_Squelch_Init();
     Sdr_Tx_Init();
     Sdr_TwoTone_Init();
@@ -1098,6 +1155,8 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         Sdr_Audio_Decim_Reset(&s_mic_decim);
         Sdr_Audio_Interp_Reset(&s_txin_interp);
         Sdr_Audio_Interp_Reset(&s_play_interp);
+        s_stream.acc_len   = 0u;
+        s_stream.sidetone  = 0;
         App_Event_NotifyRxTx(radio_mode);
         if (radio_mode == APP_RADIO_MODE_RX) {
             Sdr_AGC_ResetStats();
