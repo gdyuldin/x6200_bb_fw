@@ -128,6 +128,8 @@ static struct {
     bool          mem_dit;        /* mode B: dit seen during another element */
     bool          mem_dah;        /* mode B: dah seen during another element */
     SdrCwPaddle   ultimatic_last; /* last pressed paddle (ultimatic squeeze) */
+    SdrCwElement  ultimatic_mem;  /* ultimatic: latched opposite element, sent once */
+    SdrCwElement  ultimatic_start;/* ultimatic: run-start element (first element) */
     bool          training;       /* training mode: key does not start TX */
     bool          host_owned;     /* host key owns the envelope, paddles ignored */
     /* --- TX request --- */
@@ -323,25 +325,33 @@ static SdrCwElement cw_pick_element(bool dit, bool dah, SdrCwElement squeeze)
     return SDR_CW_ELEM_NONE;
 }
 
-/* Next element from the held paddles plus (mode B) latched presses. The latches
- * are consumed here, then the shared squeeze policy decides. Ultimatic squeezes
- * to the last-pressed paddle instead of alternating. */
+/* Next element from the held paddles plus latched presses. Latches are consumed
+ * here, then the shared squeeze policy decides: mode A/B alternates from the
+ * last element, ultimatic repeats the last-pressed paddle. The ultimatic latch
+ * (single-element memory) counts as held until it is sent, so a press released
+ * before the boundary still yields exactly one element. */
 static SdrCwElement cw_keyer_pick(void)
 {
-    bool         dit = cw_paddle_down(SDR_CW_PADDLE_DIT) || s_keyer.mem_dit;
-    bool         dah = cw_paddle_down(SDR_CW_PADDLE_DAH) || s_keyer.mem_dah;
+    bool         dit;
+    bool         dah;
     SdrCwElement squeeze;
 
     if (s_state.paddle_mode == SDR_CW_ULTIMATIC) {
+        dit = cw_paddle_down(SDR_CW_PADDLE_DIT)
+              || s_keyer.ultimatic_mem == SDR_CW_ELEM_DIT;
+        dah = cw_paddle_down(SDR_CW_PADDLE_DAH)
+              || s_keyer.ultimatic_mem == SDR_CW_ELEM_DAH;
         squeeze = (s_keyer.ultimatic_last == SDR_CW_PADDLE_DIT)
             ? SDR_CW_ELEM_DIT : SDR_CW_ELEM_DAH;
+        s_keyer.ultimatic_mem = SDR_CW_ELEM_NONE;
     } else {
+        dit = cw_paddle_down(SDR_CW_PADDLE_DIT) || s_keyer.mem_dit;
+        dah = cw_paddle_down(SDR_CW_PADDLE_DAH) || s_keyer.mem_dah;
         squeeze = (s_keyer.element == SDR_CW_ELEM_DIT)
             ? SDR_CW_ELEM_DAH : SDR_CW_ELEM_DIT;
+        s_keyer.mem_dit = false;
+        s_keyer.mem_dah = false;
     }
-
-    s_keyer.mem_dit = false;
-    s_keyer.mem_dah = false;
 
     return cw_pick_element(dit, dah, squeeze);
 }
@@ -377,7 +387,15 @@ static void cw_env_segment_end(void)
 
     if (s_keyer.priming) {
         s_keyer.priming = false;
-        s_keyer.element = cw_keyer_pick();
+        if (s_state.paddle_mode == SDR_CW_ULTIMATIC) {
+            /* The run starts on the paddle that was pressed first; a second
+             * paddle pressed during the pre-roll stays latched for the next
+             * element instead of overriding the first one. */
+            s_keyer.element         = s_keyer.ultimatic_start;
+            s_keyer.ultimatic_start = SDR_CW_ELEM_NONE;
+        } else {
+            s_keyer.element = cw_keyer_pick();
+        }
         if (s_keyer.element == SDR_CW_ELEM_NONE) {
             s_env.state    = false;
             s_env.counter  = SDR_CW_EDGE_RAMP_LEN;
@@ -450,6 +468,8 @@ static void cw_reset_keyer(void)
     s_keyer.mem_dit             = false;
     s_keyer.mem_dah             = false;
     s_keyer.ultimatic_last      = SDR_CW_PADDLE_DIT;
+    s_keyer.ultimatic_mem       = SDR_CW_ELEM_NONE;
+    s_keyer.ultimatic_start     = SDR_CW_ELEM_NONE;
     s_keyer.host_owned          = false;
 }
 
@@ -1228,6 +1248,11 @@ float * Sdr_CW_KeyerUpdate(void)
                     if (line[i].fresh && line[i].level) {
                         s_keyer.element_in_progress = true;
                         s_keyer.priming             = true;
+                        if (s_state.paddle_mode == SDR_CW_ULTIMATIC) {
+                            s_keyer.ultimatic_start =
+                                (cw_line_paddle((SdrCwKeyLine)i) == SDR_CW_PADDLE_DIT)
+                                ? SDR_CW_ELEM_DIT : SDR_CW_ELEM_DAH;
+                        }
                         s_env.state    = false;
                         s_env.counter  = SDR_CW_EDGE_RAMP_LEN;
                         s_env.duration = s_env.counter
@@ -1248,6 +1273,26 @@ float * Sdr_CW_KeyerUpdate(void)
                 if (s_keyer.element != SDR_CW_ELEM_DAH
                     && cw_paddle_down(SDR_CW_PADDLE_DAH)) {
                     s_keyer.mem_dah = true;
+                }
+            }
+            /* Ultimatic single-element memory: a press edge on the opposite
+             * paddle is latched and sent once, even if the paddle is released
+             * before the element boundary. During the pre-roll the run-start
+             * element is authoritative, so a press is compared against it. */
+            if (s_state.paddle_mode == SDR_CW_ULTIMATIC
+                && s_keyer.element_in_progress) {
+                SdrCwElement cur = s_keyer.priming ? s_keyer.ultimatic_start
+                                                   : s_keyer.element;
+                for (unsigned i = 0; i < SDR_CW_KEY_COUNT; ++i) {
+                    SdrCwElement e;
+                    if (!line[i].fresh || !line[i].level) {
+                        continue;
+                    }
+                    e = (cw_line_paddle((SdrCwKeyLine)i) == SDR_CW_PADDLE_DIT)
+                        ? SDR_CW_ELEM_DIT : SDR_CW_ELEM_DAH;
+                    if (e != cur) {
+                        s_keyer.ultimatic_mem = e;
+                    }
                 }
             }
             cw_env_fill_block();
