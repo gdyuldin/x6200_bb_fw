@@ -173,30 +173,18 @@ typedef struct {
     float   level_scale;
 } AlcBandState;
 
-/* Temporary diagnostic: per-scan applied-gain extremes accumulated in the ADC
- * ISR and drained once per second by App_Alc_TakeGainStats(). Remove together
- * with the debug log in app.housekeeping. */
-typedef struct {
-    uint32_t gain_min;
-    uint32_t gain_max;
-    uint32_t gain_sum;
-    uint32_t gain_count;
-    uint32_t slow_min;
-    uint32_t slow_max;
-} AlcGainStat;
-
 static const AlcBandCal s_band_default[APP_ALC_BAND_COUNT] = {
-    {  1900000u, -17.5f },
+    {  1900000u, -16.2f },
     {  3700000u, -19.3f },
     {  5360000u, -18.8f },
-    {  7100000u, -19.0f },
-    { 10100000u, -17.0f },
-    { 14200000u, -17.0f },
-    { 18100000u, -17.7f },
-    { 21200000u, -18.0f },
-    { 24900000u, -15.1f },
-    { 28500000u, -10.2f },
-    { 51000000u, -7.6f },
+    {  7100000u, -18.4f },
+    { 10100000u, -16.6f },
+    { 14200000u, -16.8f },
+    { 18100000u, -17.9f },
+    { 21200000u, -17.5f },
+    { 24900000u, -16.1f },
+    { 28500000u, -11.2f },
+    { 51000000u, -7.7f },
 };
 
 static AlcBandCal    s_band[APP_ALC_BAND_COUNT];
@@ -212,8 +200,6 @@ static AlcTxRamp     s_tx_ramp;
 static AlcCounters   s_counters;
 
 static volatile bool s_bypass;
-
-static volatile AlcGainStat s_gain_stat;
 
 static uint32_t isqrt_u32(uint32_t x) {
     uint32_t res = 0u;
@@ -404,12 +390,6 @@ void App_Alc_Init(void) {
     s_measure.gain_avg      = 1.0f;
     s_tx_ramp.tx_ramp        = 1.0f;
     s_tx_ramp.tx_ramp_active = false;
-    s_gain_stat.gain_min     = UINT32_MAX;
-    s_gain_stat.gain_max     = 0u;
-    s_gain_stat.gain_sum     = 0u;
-    s_gain_stat.gain_count   = 0u;
-    s_gain_stat.slow_min     = UINT32_MAX;
-    s_gain_stat.slow_max     = 0u;
     s_bypass                 = false;
     s_counters.fast_hold           = 0u;
     s_counters.swr_hold            = 0u;
@@ -618,26 +598,6 @@ void App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
 
     gain              = alc_total_gain();
     s_layers.gain_q15 = (uint32_t)gain;
-
-    if (!s_tx_ramp.tx_ramp_active) {
-        uint32_t g    = (uint32_t)gain;
-        uint32_t slow = (uint32_t)s_layers.g_slow_q15;
-
-        if (g < s_gain_stat.gain_min) {
-            s_gain_stat.gain_min = g;
-        }
-        if (g > s_gain_stat.gain_max) {
-            s_gain_stat.gain_max = g;
-        }
-        s_gain_stat.gain_sum += g;
-        s_gain_stat.gain_count++;
-        if (slow < s_gain_stat.slow_min) {
-            s_gain_stat.slow_min = slow;
-        }
-        if (slow > s_gain_stat.slow_max) {
-            s_gain_stat.slow_max = slow;
-        }
-    }
 
     Drv_Fpga_SetTxGainQ15(gain);
 }
@@ -1000,57 +960,4 @@ void App_Alc_GetSnapshot(AppAlcSnapshot *out) {
 
     /* log10f is not cheap: keep it outside the IRQ-locked section. */
     out->level = alc_level_from_gain((uint32_t)out->gain_q15);
-}
-
-void App_Alc_TakeGainStats(uint32_t *gain_min, uint32_t *gain_max,
-                           uint32_t *gain_mean, uint32_t *count,
-                           uint32_t *slow_min, uint32_t *slow_max) {
-    uint32_t irq;
-    uint32_t n;
-
-    irq = Bsp_Irq_SaveLow();
-    n   = s_gain_stat.gain_count;
-    if (n == 0u) {
-        if (gain_min != 0) {
-            *gain_min = 0u;
-        }
-        if (gain_max != 0) {
-            *gain_max = 0u;
-        }
-        if (gain_mean != 0) {
-            *gain_mean = 0u;
-        }
-        if (slow_min != 0) {
-            *slow_min = 0u;
-        }
-        if (slow_max != 0) {
-            *slow_max = 0u;
-        }
-    } else {
-        if (gain_min != 0) {
-            *gain_min = s_gain_stat.gain_min;
-        }
-        if (gain_max != 0) {
-            *gain_max = s_gain_stat.gain_max;
-        }
-        if (gain_mean != 0) {
-            *gain_mean = s_gain_stat.gain_sum / n;
-        }
-        if (slow_min != 0) {
-            *slow_min = s_gain_stat.slow_min;
-        }
-        if (slow_max != 0) {
-            *slow_max = s_gain_stat.slow_max;
-        }
-    }
-    if (count != 0) {
-        *count = n;
-    }
-    s_gain_stat.gain_min   = UINT32_MAX;
-    s_gain_stat.gain_max   = 0u;
-    s_gain_stat.gain_sum   = 0u;
-    s_gain_stat.gain_count = 0u;
-    s_gain_stat.slow_min   = UINT32_MAX;
-    s_gain_stat.slow_max   = 0u;
-    Bsp_Irq_RestoreLow(irq);
 }

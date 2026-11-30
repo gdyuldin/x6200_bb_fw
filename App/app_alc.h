@@ -131,13 +131,3 @@ float   App_Alc_GetOutputScale(const float *i, const float *q, uint32_t count);
 uint8_t App_Alc_GetLevel(void);
 /* Copy the internal state under an IRQ lock for diagnostics. */
 void    App_Alc_GetSnapshot(AppAlcSnapshot *out);
-/*
- * Temporary debug hook: read and reset the per-scan applied-gain statistics
- * accumulated in the ADC ISR while TX is active. Returns the min/max/mean of the
- * total Q15 gain and the min/max of the slow trim (g_slow), plus the number of
- * samples in the window. mean is 0 when count is 0. Main-loop context; the
- * read-and-reset is atomic against the ADC ISR.
- */
-void    App_Alc_TakeGainStats(uint32_t *gain_min, uint32_t *gain_max,
-                              uint32_t *gain_mean, uint32_t *count,
-                              uint32_t *slow_min, uint32_t *slow_max);

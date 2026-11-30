@@ -3,7 +3,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "app_alc.h"
 #include "app_radio.h"
 #include "app_scheduler.h"
 #include "board_config.h"
