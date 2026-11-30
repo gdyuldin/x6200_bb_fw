@@ -12,8 +12,9 @@ typedef enum {
 
 typedef enum {
     SDR_CW_IAMBIC_A = 0,
-    SDR_CW_IAMBIC_B
-} SdrCwIambicMode;
+    SDR_CW_IAMBIC_B,
+    SDR_CW_ULTIMATIC
+} SdrCwPaddleMode;
 
 /* Host keyer speed limits (cmd33 ks). */
 #define SDR_CW_SPEED_WPM_MIN 5u
@@ -30,7 +31,7 @@ void Sdr_CW_Init(void);
  * volume is the raw 0..63 host value (0 = silent, 30 = 0 dB, 1 dB per step). */
 void Sdr_CW_SetKeySpeed(uint32_t wpm);
 void Sdr_CW_SetKeyMode(SdrCwKeyMode mode);
-void Sdr_CW_SetIambicMode(SdrCwIambicMode mode);
+void Sdr_CW_SetPaddleMode(SdrCwPaddleMode mode);
 void Sdr_CW_SetSidetoneVolume(uint8_t cwvol);
 void Sdr_CW_SetTraining(bool training);
 

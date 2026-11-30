@@ -82,6 +82,23 @@ supplies the gains. An all-ones word (`0xFFFFFFFF`) is the never-written
 sentinel of the command block, so it disables that profile instead of being
 decoded as enabled with a negative gain.
 
+### CW keyer command word
+
+Index 33 (`0x0084`) carries the CW keyer settings:
+
+| Bits | Field |
+|---|---|
+| `0..7` | key speed in WPM (clamped to 5..50) |
+| `8..9` | key mode: 0 = straight, 1 = dual-paddle left (tip = dit), 2 = dual-paddle right (tip = dah) |
+| `10..11` | paddle mode: 0 = iambic A, 1 = iambic B, 2 = ultimatic |
+| `12..22` | sidetone tone in Hz |
+| `23..28` | sidetone volume (0 = silent, 30 = 0 dB, 1 dB per step) |
+| `29` | training mode |
+
+With both paddles squeezed, iambic A/B alternate the dit/dah sequence, while
+ultimatic repeats the last-pressed paddle without alternation. Index 34
+(`0x0088`) carries the QSK hold-off and the dah/dot duration ratio.
+
 ### Host commands (`0xFFFE`)
 
 | Code | Action |

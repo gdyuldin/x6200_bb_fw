@@ -48,7 +48,7 @@ typedef struct {
     uint32_t      cw_tone_hz;
     uint32_t      cw_speed_wpm;
     SdrCwKeyMode  cw_key_mode;
-    SdrCwIambicMode cw_iambic_mode;
+    SdrCwPaddleMode cw_paddle_mode;
     uint8_t       cw_vol;
     bool          cw_train;
     uint32_t      cw_qsk_time_ms;
@@ -171,7 +171,7 @@ int App_RadioState_Init(void) {
     s_edit.cw_tone_hz  = 600u;
     s_state.cw_speed_wpm    = 20u;
     s_state.cw_key_mode     = SDR_CW_KEY_DUAL_RIGHT;
-    s_state.cw_iambic_mode  = SDR_CW_IAMBIC_B;
+    s_state.cw_paddle_mode  = SDR_CW_IAMBIC_B;
     s_state.cw_vol          = 30u;
     s_state.cw_train        = false;
     s_state.cw_qsk_time_ms    = 100u;
@@ -389,8 +389,8 @@ void App_RadioState_Apply(void) {
     if (s_state.cw_key_mode != old.cw_key_mode) {
         Sdr_CW_SetKeyMode(s_state.cw_key_mode);
     }
-    if (s_state.cw_iambic_mode != old.cw_iambic_mode) {
-        Sdr_CW_SetIambicMode(s_state.cw_iambic_mode);
+    if (s_state.cw_paddle_mode != old.cw_paddle_mode) {
+        Sdr_CW_SetPaddleMode(s_state.cw_paddle_mode);
     }
     if (s_state.cw_vol != old.cw_vol) {
         Sdr_CW_SetSidetoneVolume(s_state.cw_vol);
@@ -663,15 +663,16 @@ void App_RadioState_SetCwKeyMode(SdrCwKeyMode mode) {
     s_edit.cw_key_mode = mode;
 }
 
-void App_RadioState_SetCwIambicMode(SdrCwIambicMode mode) {
+void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode) {
     if (!s_edit_pending) {
-        LOG_ERROR("set cw iambic mode outside staged edit");
+        LOG_ERROR("set cw paddle mode outside staged edit");
         return;
     }
-    if (mode != SDR_CW_IAMBIC_A && mode != SDR_CW_IAMBIC_B) {
+    if (mode != SDR_CW_IAMBIC_A && mode != SDR_CW_IAMBIC_B
+        && mode != SDR_CW_ULTIMATIC) {
         return;
     }
-    s_edit.cw_iambic_mode = mode;
+    s_edit.cw_paddle_mode = mode;
 }
 
 void App_RadioState_SetCwVol(uint8_t cwvol) {

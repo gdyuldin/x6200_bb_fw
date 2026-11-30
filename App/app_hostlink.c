@@ -624,7 +624,8 @@ static void cmd_cmplevel_cmpe(uint32_t value) {
 
 static void cmd_ks_km_kimb_cwtone_cwvol_cwtrain(uint32_t value) {
     /* ks [7:0] key speed (WPM, clamped 5..50), km [9:8] key mode,
-     * kimb [11:10] iambic mode, cwtone [22:12] (unsigned 11-bit),
+     * kimb [11:10] paddle mode (0=iambic A, 1=iambic B, 2=ultimatic),
+     * cwtone [22:12] (unsigned 11-bit),
      * cwvol [28:23] sidetone volume (0..63, 30 = 0 dB), cwtrain [29]. */
     uint8_t  ks      = (uint8_t)(value & 0xFFu);
     uint8_t  km      = (uint8_t)((value >> 8) & 0x03u);
@@ -641,8 +642,8 @@ static void cmd_ks_km_kimb_cwtone_cwvol_cwtrain(uint32_t value) {
     if (km <= (uint8_t)SDR_CW_KEY_DUAL_RIGHT) {
         App_RadioState_SetCwKeyMode((SdrCwKeyMode)km);
     }
-    if (kimb <= (uint8_t)SDR_CW_IAMBIC_B) {
-        App_RadioState_SetCwIambicMode((SdrCwIambicMode)kimb);
+    if (kimb <= (uint8_t)SDR_CW_ULTIMATIC) {
+        App_RadioState_SetCwPaddleMode((SdrCwPaddleMode)kimb);
     }
     App_RadioState_SetCwVol(cwvol);
     App_RadioState_SetCwTrain(cwtrain);

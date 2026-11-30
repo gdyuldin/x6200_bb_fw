@@ -68,8 +68,9 @@ over the control interface but are currently ignored by the firmware:
 
 Everything else the host can set — VFOs, mode, AGC speed, RF gain, TX power,
 volume, RX filter window, squelch, noise blanker, noise reduction, notch,
-equalizer, microphone compressor, keyer, RIT/XIT, ATU, PA bias, split, voice
-recorder, SWR scan and charger — is supported.
+equalizer, microphone compressor, keyer (straight, dual-paddle, iambic A/B and
+ultimatic), RIT/XIT, ATU, PA bias, split, voice recorder, SWR scan and charger
+— is supported.
 
 ## Documentation
 

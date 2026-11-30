@@ -127,6 +127,7 @@ static struct {
     SdrCwElement  element;        /* current/last element, for alternation */
     bool          mem_dit;        /* mode B: dit seen during another element */
     bool          mem_dah;        /* mode B: dah seen during another element */
+    SdrCwPaddle   ultimatic_last; /* last pressed paddle (ultimatic squeeze) */
     bool          training;       /* training mode: key does not start TX */
     bool          host_owned;     /* host key owns the envelope, paddles ignored */
     /* --- TX request --- */
@@ -151,7 +152,7 @@ static struct {
     AppRadioMode radio_mode;
     float key_vol;
     SdrCwKeyMode key_mode;
-    SdrCwIambicMode iambic_mode;
+    SdrCwPaddleMode paddle_mode;
     uint32_t speed_wpm;
     uint32_t qsk_time_ms;
     float    dash_mult;
@@ -297,14 +298,21 @@ static bool cw_paddle_down(SdrCwPaddle p)
     return s_keyer.line[cw_paddle_line(p)].level;
 }
 
+/* Inverse of cw_paddle_line: which logical paddle a physical line drives. */
+static SdrCwPaddle cw_line_paddle(SdrCwKeyLine line)
+{
+    return (cw_paddle_line(SDR_CW_PADDLE_DIT) == line)
+        ? SDR_CW_PADDLE_DIT : SDR_CW_PADDLE_DAH;
+}
+
 /* Squeeze policy: pick the next element from the effective paddle levels.
- * `last` is the element just emitted; with both paddles present the iambic
- * alternation keeps the dit/dah sequence. Pure: reads no module state, which
- * keeps the policy testable in isolation. */
-static SdrCwElement cw_pick_element(SdrCwElement last, bool dit, bool dah)
+ * `squeeze` is the element emitted when both paddles are present; the caller
+ * chooses it (iambic alternation or the ultimatic last-pressed paddle). Pure:
+ * reads no module state, which keeps the policy testable in isolation. */
+static SdrCwElement cw_pick_element(bool dit, bool dah, SdrCwElement squeeze)
 {
     if (dit && dah) {
-        return (last == SDR_CW_ELEM_DIT) ? SDR_CW_ELEM_DAH : SDR_CW_ELEM_DIT;
+        return squeeze;
     }
     if (dit) {
         return SDR_CW_ELEM_DIT;
@@ -316,16 +324,26 @@ static SdrCwElement cw_pick_element(SdrCwElement last, bool dit, bool dah)
 }
 
 /* Next element from the held paddles plus (mode B) latched presses. The latches
- * are consumed here, then the shared squeeze policy decides. */
+ * are consumed here, then the shared squeeze policy decides. Ultimatic squeezes
+ * to the last-pressed paddle instead of alternating. */
 static SdrCwElement cw_keyer_pick(void)
 {
-    bool dit = cw_paddle_down(SDR_CW_PADDLE_DIT) || s_keyer.mem_dit;
-    bool dah = cw_paddle_down(SDR_CW_PADDLE_DAH) || s_keyer.mem_dah;
+    bool         dit = cw_paddle_down(SDR_CW_PADDLE_DIT) || s_keyer.mem_dit;
+    bool         dah = cw_paddle_down(SDR_CW_PADDLE_DAH) || s_keyer.mem_dah;
+    SdrCwElement squeeze;
+
+    if (s_state.paddle_mode == SDR_CW_ULTIMATIC) {
+        squeeze = (s_keyer.ultimatic_last == SDR_CW_PADDLE_DIT)
+            ? SDR_CW_ELEM_DIT : SDR_CW_ELEM_DAH;
+    } else {
+        squeeze = (s_keyer.element == SDR_CW_ELEM_DIT)
+            ? SDR_CW_ELEM_DAH : SDR_CW_ELEM_DIT;
+    }
 
     s_keyer.mem_dit = false;
     s_keyer.mem_dah = false;
 
-    return cw_pick_element(s_keyer.element, dit, dah);
+    return cw_pick_element(dit, dah, squeeze);
 }
 
 
@@ -431,6 +449,7 @@ static void cw_reset_keyer(void)
     s_keyer.element             = SDR_CW_ELEM_NONE;
     s_keyer.mem_dit             = false;
     s_keyer.mem_dah             = false;
+    s_keyer.ultimatic_last      = SDR_CW_PADDLE_DIT;
     s_keyer.host_owned          = false;
 }
 
@@ -913,14 +932,15 @@ void Sdr_CW_SetKeyMode(SdrCwKeyMode mode)
     Bsp_Irq_RestoreLow(key);
 }
 
-void Sdr_CW_SetIambicMode(SdrCwIambicMode mode)
+void Sdr_CW_SetPaddleMode(SdrCwPaddleMode mode)
 {
-    if (mode != SDR_CW_IAMBIC_A && mode != SDR_CW_IAMBIC_B) {
+    if (mode != SDR_CW_IAMBIC_A && mode != SDR_CW_IAMBIC_B
+        && mode != SDR_CW_ULTIMATIC) {
         return;
     }
 
     uint32_t key = Bsp_Irq_SaveLow();
-    s_state.iambic_mode = mode;
+    s_state.paddle_mode = mode;
     Bsp_Irq_RestoreLow(key);
 }
 
@@ -1046,7 +1066,7 @@ void Sdr_CW_Init(void)
     s_state.audio_high = 0;
     s_state.key_vol = 1.0f;
     s_state.key_mode = SDR_CW_KEY_DUAL_RIGHT;
-    s_state.iambic_mode = SDR_CW_IAMBIC_B;
+    s_state.paddle_mode = SDR_CW_IAMBIC_B;
     s_state.speed_wpm = 20;
     s_state.qsk_time_ms = SDR_CW_QSK_TIME_MS_DEFAULT;
     s_state.dash_mult = SDR_CW_DAH_MULT_DEFAULT;
@@ -1192,6 +1212,15 @@ float * Sdr_CW_KeyerUpdate(void)
             cw_env_fill_block();
             gen_sidetone();
         } else {
+            /* Ultimatic squeeze priority: the most recently pressed paddle
+             * wins, tracked on every accepted press edge (start or takeover). */
+            if (s_state.paddle_mode == SDR_CW_ULTIMATIC) {
+                for (unsigned i = 0; i < SDR_CW_KEY_COUNT; ++i) {
+                    if (line[i].fresh && line[i].level) {
+                        s_keyer.ultimatic_last = cw_line_paddle((SdrCwKeyLine)i);
+                    }
+                }
+            }
             /* Start the iambic machine on an accepted press edge; that edge's
              * lag sets the sub-block position of the first element. */
             if (!s_keyer.element_in_progress) {
@@ -1210,7 +1239,7 @@ float * Sdr_CW_KeyerUpdate(void)
             }
             /* Mode B memory: an opposite paddle seen while an element sounds
              * yields exactly one extra element after release. */
-            if (s_state.iambic_mode == SDR_CW_IAMBIC_B
+            if (s_state.paddle_mode == SDR_CW_IAMBIC_B
                 && s_keyer.element_in_progress && !s_keyer.priming) {
                 if (s_keyer.element != SDR_CW_ELEM_DIT
                     && cw_paddle_down(SDR_CW_PADDLE_DIT)) {

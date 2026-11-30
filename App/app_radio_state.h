@@ -97,7 +97,7 @@ void  App_RadioState_SetCwTone(uint32_t cw_tone_hz);
  */
 void App_RadioState_SetCwKeySpeed(uint32_t wpm);
 void App_RadioState_SetCwKeyMode(SdrCwKeyMode mode);
-void App_RadioState_SetCwIambicMode(SdrCwIambicMode mode);
+void App_RadioState_SetCwPaddleMode(SdrCwPaddleMode mode);
 void App_RadioState_SetCwVol(uint8_t cwvol);
 void App_RadioState_SetCwTrain(bool training);
 /*
