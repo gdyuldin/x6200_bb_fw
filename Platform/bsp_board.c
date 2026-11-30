@@ -3,6 +3,13 @@
 #include "bsp_gpio.h"
 #include "main.h"
 
+/* EXT DC POWER is driven by the charger's open-drain ACOK output, pulled high
+ * by an external resistor: high means external DC is present and in range. */
+bool Bsp_Board_IsExternalDcPresent(void) {
+    BspPin const pin = {EXT_DC_POWER_GPIO_Port, EXT_DC_POWER_Pin};
+    return Bsp_Gpio_Read(pin) == GPIO_PIN_SET;
+}
+
 /* The power key is wired active low with a pull-up. */
 bool Bsp_Board_IsPowerButtonPressed(void) {
     BspPin const pin = {POWER_BUTTON_GPIO_Port, POWER_BUTTON_Pin};

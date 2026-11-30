@@ -32,9 +32,6 @@ typedef enum {
     APP_PROTECT_FLAG_TX_CUT         = 1u << 12
 } AppProtectFlags;
 
-/* External DC is considered present when the input voltage reaches this level. */
-#define APP_PROTECT_DC_PRESENT_MV 9000u
-
 typedef struct {
     DrvGaugeMeas     gauge;
     DrvChargerStatus charger;
@@ -43,7 +40,7 @@ typedef struct {
     uint16_t         pa_ntc_raw;  /* ADC1 IN5 PA NTC raw code; falls as temp rises */
     int32_t          pa_temp_mc;
     uint32_t         flags;       /* AppProtectFlags mask */
-    bool             adapter_present; /* derived from vext_mv */
+    bool             adapter_present; /* external DC present (board pin) */
     bool             data_valid;  /* false = gauge/charger data unknown */
     bool             pa_valid;    /* false = ADC/PA NTC reading invalid */
 } AppProtectSnapshot;

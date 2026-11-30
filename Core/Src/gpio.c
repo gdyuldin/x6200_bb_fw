@@ -173,19 +173,13 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : BOARD_DETECT_0_Pin BOARD_DETECT_2_Pin BOARD_DETECT_1_Pin CW_HOST_Pin
-                           POWER_BUTTON_Pin PF13 */
-  GPIO_InitStruct.Pin = BOARD_DETECT_0_Pin|BOARD_DETECT_2_Pin|BOARD_DETECT_1_Pin|CW_HOST_Pin
-                          |POWER_BUTTON_Pin|GPIO_PIN_13;
+  /*Configure GPIO pins : BOARD_DETECT_0_Pin EXT_DC_POWER_Pin BOARD_DETECT_2_Pin BOARD_DETECT_1_Pin
+                           CW_HOST_Pin POWER_BUTTON_Pin PF13 */
+  GPIO_InitStruct.Pin = BOARD_DETECT_0_Pin|EXT_DC_POWER_Pin|BOARD_DETECT_2_Pin|BOARD_DETECT_1_Pin
+                          |CW_HOST_Pin|POWER_BUTTON_Pin|GPIO_PIN_13;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOF, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : EXT_DC_POWER_Pin */
-  GPIO_InitStruct.Pin = EXT_DC_POWER_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(EXT_DC_POWER_GPIO_Port, &GPIO_InitStruct);
 
   /*Configure GPIO pins : STATUS_LED_GREEN_Pin STATUS_LED_RED_Pin */
   GPIO_InitStruct.Pin = STATUS_LED_GREEN_Pin|STATUS_LED_RED_Pin;

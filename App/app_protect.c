@@ -174,7 +174,7 @@ static void sample_burst(void) {
     }
 
     {
-        bool raw_present = s_snap.vext_mv >= APP_PROTECT_DC_PRESENT_MV;
+        bool raw_present = Bsp_Board_IsExternalDcPresent();
 
         if (!s_adapter_seeded) {
             s_adapter_seeded = true;

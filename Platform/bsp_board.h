@@ -7,6 +7,8 @@
  * stay in Platform; App callers see only the logical state.
  */
 
+/* True while the external DC (adapter) input is present and in range. */
+bool Bsp_Board_IsExternalDcPresent(void);
 bool Bsp_Board_IsPowerButtonPressed(void);
 bool Bsp_Board_IsExtMicPttPressed(void);
 /* CW_HOST is the host-driven virtual CW key, active low with a pull-up. */
