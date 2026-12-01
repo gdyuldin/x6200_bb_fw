@@ -1062,6 +1062,12 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
          * after the bus has been handed back to RX. The actual branch changes
          * on the next PE10 tick; the spectrum resyncs on its next Process. */
         Drv_Fpga_SetTxActive(0);
+        /* The FPGA TX module keeps the last transmitted sample block and would
+         * emit it again at the start of the next transmission (a rectangular
+         * burst on the first milliseconds). Reset the module on the way out of
+         * TX, while the analog path is already switching back to RX, so the
+         * next key-down starts clean. */
+        Drv_Fpga_TxReset();
         Sdr_Spectrum_SetTxMode(false);
         /* Return the RF filters to the RX (active VFO) frequency. */
         App_RadioRfPath_SetFreq(App_RadioState_GetRxFreq());
