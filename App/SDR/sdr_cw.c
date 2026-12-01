@@ -536,7 +536,10 @@ static void cw_key_debounce_step(void)
             s_keyer.line[i].level   = s_keyer.line[i].raw;
             s_keyer.line[i].pending = false;
             s_keyer.line[i].fresh   = true;
-            if (s_keyer.line[i].raw) {
+            /* Straight keys on the tip only; the ring must not key TX. */
+            if (s_keyer.line[i].raw
+                && (s_state.key_mode != SDR_CW_KEY_STRAIGHT
+                    || i == SDR_CW_KEY_TIP)) {
                 down = true;
             }
         }
