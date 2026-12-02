@@ -38,11 +38,11 @@ down-conversion, up-conversion and sample-rate decimation happen inside the FPGA
   channel filtering, noise blanker, spectral noise reduction, notch, five-band
   equalizer, AGC and squelch, plus a spectrum/waterfall stream for the host.
 - **TX**: SSB (with CESSB), CW, AM/SAM and NFM modulation, a microphone audio compressor,
-  a five-band microphone equalizer, automatic level control (per-band level, fast
-  peak protection, reflected-power clamp and external-ALC back-off), PA bias
-  temperature compensation, and host-driven tune carriers for the antenna tuner
-  and SWR scan. NFM deviation follows the selected RX bandwidth profile; the
-  7 kHz profile transmits flat, without pre-emphasis.
+  a five-band microphone equalizer, automatic level control (per-band level, a
+  ramp-anchored slow trim, fast peak protection, reflected-power clamp and
+  external-ALC back-off), PA bias temperature compensation, and host-driven tune
+  carriers for the antenna tuner and SWR scan. NFM deviation follows the selected
+  RX bandwidth profile; the 7 kHz profile transmits flat, without pre-emphasis.
 - **Protections**: battery and PA temperature, cell/pack voltage and
   state-of-charge, VSWR/reflected power, and a portable power-management and
   safe-shutdown sequence.

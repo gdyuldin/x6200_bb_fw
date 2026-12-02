@@ -10,26 +10,23 @@
  * backoff) run in the ADC DMA ISR and drive the Q15 gain the FPGA driver applies
  * when it emits a TX sample.
  *
- * Regulation is envelope-linear: the output is a scaled copy of the input, and
- * g_slow only corrects the residual transfer error. The per-band level offset
- * (selected by TX frequency, calibrated so the input-to-output transfer settles
- * at BOARD_TX_MAX_POWER_W on every band) makes K band-independent, and g_slow =
- * sqrt(BOARD_TX_MAX_POWER_W / K) pulls the measured average output to the
- * commanded estimate. It is independent of the setpoint and the input level and
- * never exceeds 1: a transfer above nominal is attenuated, a lower one is not
- * boosted (the output simply tracks the estimate). g_fast is a per-block peak
- * limiter at APP_ALC_FF_LIMIT_RATIO (1.20x) the setpoint; fast_clamp and
- * swr_clamp are absolute protection limits, and ext is the external ALC backoff
- * (only attenuation, commanded by the amplifier through the EXT ALC line). All
- * layers are absolute gain limits and never stack. The learned transfer K, the
- * slow gain, the input power average and the protection clamps are kept across
- * key-down and a temporary 0 W setpoint, so a CW/FM transmission starts at the
- * configured level instead of open-loop. K is also kept across a band change
- * (only the level offset is band-dependent); it starts from a conservative seed
- * (APP_ALC_K_SEED) until the first measurement. Its update integrates only the
- * blocks whose measured forward power clears the detector floor, weighted by
- * the applied drive, over a fixed window; K_est moves toward the completed
- * window estimate. Blocks below the floor do not move K at all.
+ * Regulation is envelope-linear: the output is a scaled copy of the input.
+ * g_slow = sqrt(BOARD_TX_MAX_POWER_W / K) corrects the residual transfer error.
+ * K is the measured forward power over the commanded drive, so it includes the
+ * per-band level offset; learned values are cached per band. The slow trim is
+ * learned from a leaky energy-weighted window and anchored to the per-band ramp
+ * probe; it is independent of the setpoint and never boosts above unity. g_fast
+ * is a per-block peak limiter at APP_ALC_FF_LIMIT_RATIO (1.20x) the setpoint;
+ * fast_clamp and swr_clamp are absolute protection limits, and ext is the
+ * external ALC backoff (only attenuation, commanded by the amplifier through the
+ * EXT ALC line). All layers are absolute gain limits and never stack.
+ *
+ * The learned transfer, the slow gain, the input power average and the
+ * protection clamps are kept across key-down and a temporary 0 W setpoint, so a
+ * CW/FM transmission starts at the configured level instead of open-loop. The K
+ * window integrates only blocks whose measured forward power clears the detector
+ * floor, each weighted by its confidence, and is reset on a band change and on
+ * tune entry/exit.
  */
 
 /* Number of per-band TX calibration slots. */
@@ -67,6 +64,9 @@ typedef struct {
     bool     k_valid;
     float    p_pred;
     float    tx_ramp;
+    float    k_ramp;
+    bool     ramp_active;
+    bool     ramp_const_env;
     uint32_t fast_attacks;
     uint32_t swr_attacks;
     uint8_t  active_layer;
@@ -84,6 +84,9 @@ void    App_Alc_Update(float fwd_peak_w, float fwd_pep_w, float fwd_avg_w,
                        float ref_fast_w, float ref_avg_w, uint16_t ext_alc_raw);
 /* Arm the RX -> TX soft-start ramp. Called from the TX branch of SetRadioMode. */
 void    App_Alc_NotifyTxStart(void);
+/* Close the ramp probe and stop the soft-start ramp for the transmission that
+ * just ended. Call from the TX -> RX/OFF transition. */
+void    App_Alc_NotifyTxStop(void);
 
 /*
  * ATU tuning mode. While active the setpoint is forced to APP_ATU_TUNE_POWER_W
@@ -112,8 +115,9 @@ void    App_Alc_ResetSwrClamp(void);
  * transmission does not carry over.
  */
 void    App_Alc_SetBypass(bool on);
-/* Report the TX-branch frequency: on a band change the per-band level offset is
- * selected (the transfer K is band-independent and kept). */
+/* Report the TX-branch frequency: on a band change the per-band level offset and
+ * the cached transfer for that band are selected. A probe that spans the change
+ * is closed under the band it measured before the switch. */
 void    App_Alc_NotifyFrequency(uint32_t freq_hz);
 /* Nudge the active band's calibrated level by delta_db (clamped to
  * APP_ALC_LEVEL_DB_MIN..MAX), apply it and return the new value; delta_db == 0

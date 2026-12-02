@@ -116,11 +116,12 @@ It works in a normalized domain and applies its result at the boundary to the
 FPGA as a gain factor. Its layers are all *absolute limits* — they only ever
 attenuate, never boost, and they never stack on top of each other:
 
-- **Per-band level** — a calibrated offset per frequency band makes the
-  input-to-output transfer the same on every band, so the learned correction
-  does not have to change when the operator changes band.
+- **Per-band level** — a calibrated drive offset per frequency band, applied to
+  the published IQ.
 - **Slow trim** — corrects the residual transfer error toward the measured
   average output. It is independent of the setpoint and the input level.
+- **Ramp anchor** — the RX→TX soft-start ramp doubles as a transfer measurement;
+  the resulting per-band estimate bounds the slow trim.
 - **Fast peak limiter** — limits a single block whose peak exceeds the setpoint
   by a fixed margin.
 - **Fast clamp** — an absolute ceiling on the applied gain, as a hard protection.
@@ -129,9 +130,9 @@ attenuate, never boost, and they never stack on top of each other:
 - **External ALC back-off** — a command from an external amplifier over the
   EXT ALC line that can only reduce power. It is tracked even outside transmit.
 
-The learned transfer and the gain state are kept across key-down and across a
-band change, so a transmission starts at the configured level instead of
-open-loop.
+The learned transfer and the gain state are kept across key-down. The transfer
+is cached per band: returning to a tuned band restores its working point instead
+of starting open-loop.
 
 ## PA bias and temperature compensation
 

@@ -1151,6 +1151,9 @@ int App_Radio_SetRadioMode(AppRadioMode radio_mode) {
         break;
     }
     s_radio_mode = radio_mode;
+    if (from == APP_RADIO_MODE_TX && radio_mode != APP_RADIO_MODE_TX) {
+        App_Alc_NotifyTxStop();
+    }
     /* Entering RX re-applies the RX audio route. The mode must already read RX
      * so ApplyAudioConfig picks the RX inputs/outputs, and a held voice_rec
      * flag takes effect here (including the initial OFF -> RX bring-up). */

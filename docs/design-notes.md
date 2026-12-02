@@ -293,17 +293,35 @@ prevents overmodulation after filtering.
 Consequence: a new mode outputs at unit scale and takes its own headroom; never
 fold a fixed level shift into a modulator.
 
-### The learned transfer survives key-down and band changes
+### The learned transfer survives key-down and is cached per band
 Context: an ALC that restarts open-loop overshoots on the first elements of every
-transmission.
+transmission, and the input-to-output transfer differs between bands.
 Decision: the estimated transfer `K`, the slow gain, the input average and the
-protection clamps are kept across key-down, a temporary zero setpoint and a band
-change; per-band variation lives in the calibrated level offset, so `K` is
-band-independent.
-Why: keying a PA open-loop causes overshoot; and the input-to-output transfer is a
-slowly varying property that does not need to be re-learned between transmissions.
-Consequence: reset only the transients at key-down; treat `K` and the slow layer
-as persistent state.
+protection clamps are kept across key-down and a temporary zero setpoint. `K` is
+also cached per band and recalled on a band change; it includes the per-band
+level offset, so the cached value belongs to that band. The RX→TX soft-start ramp
+doubles as a transfer measurement, and its per-band estimate bounds the slow trim.
+Why: keying a PA open-loop causes overshoot; a band change otherwise starts from
+another band's transfer, and the ramp gives a fresh in-operation estimate without
+a stored per-unit calibration.
+Consequence: reset only the per-transmission transients at key-down; keep the
+transfer and the slow layer as persistent state. On a band change, save the old
+band's transfer and load the new one; the transfer window is leaky and continues
+across key-down, but is reset on a band change and on tune entry/exit.
+
+### The soft-start ramp is the transfer measurement
+Context: the PA transfer and its linear range vary with band, supply and unit, so
+a fixed calibration cannot guarantee the operating point.
+Decision: the RX→TX gain ramp is the excitation for a transfer measurement. The
+probe compares the drive ramp slope with the forward mid-rise slope, which keeps
+the estimate independent of the transport delay and of the detector's low-pass
+rounding. A per-band estimate is stored and used to bound the slow trim; the
+average transfer window weights blocks by confidence, so saturating envelope peaks
+do not bias it.
+Why: one ramp serves both soft-start and measurement, and an in-operation
+estimate tracks unit-to-unit spread without a stored table.
+Consequence: treat the ramp as part of the measurement path; keep its excitation
+within the linear range and do not run it in tune or bypass modes.
 
 ### Tune carriers bypass the modulator
 Context: the ATU and the SWR scan need a steady low-power carrier, and the ATU
