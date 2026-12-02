@@ -449,6 +449,11 @@ static void cmd_rxvol(uint32_t value) {
     App_RadioState_SetRxVol((uint8_t)(value & HOSTLINK_LOW_BYTE_MASK));
 }
 
+/* The host's power-off request (POF), as Xiegu's base takes it: the GUI sets
+ * the bit, then halts Linux a second later. Acted on as it goes from clear to
+ * set, the same shutdown as the 0x8009 host command. */
+static bool s_pof_prev;
+
 static void cmd_sple_atue_trx(uint32_t value) {
     bool split      = (value & SPLE_ATUE_TRX_SPLIT);
     bool drive_off  = (value & SPLE_ATUE_TRX_BIAS_DRIVE_OFF);
@@ -479,10 +484,15 @@ static void cmd_sple_atue_trx(uint32_t value) {
     (void)tune_flag;
     (void)rsvd_72;
     (void)tune;
-    (void)pof;
     (void)caltx;
     (void)iqswap;
     (void)known;
+
+    if (pof && !s_pof_prev) {
+        LOG_INFO("sple_atue_trx POF: power off");
+        App_PowerOff_Request();
+    }
+    s_pof_prev = pof;
 
     App_RadioState_SetSplit(split);
     App_RadioState_SetSwrScan(swr_scan);
