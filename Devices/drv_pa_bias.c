@@ -11,6 +11,15 @@
 #define PA_BIAS_DAC_ALIGN    DAC_ALIGN_12B_R
 #define PA_BIAS_DAC_MAX      0x0FFFu
 
+/* Highest board revision (BOARD_DETECT, reported as "1.0.<rev>") the bias
+ * DACs are driven on. Revision 1 boards (HARDWARE 1.0.1) carry factory bias
+ * values in the same calibration fields (0x119/0x11b) and on the same scale as
+ * revision 0: drive 3226, final 3958 on the board this was tested on, against
+ * 3360/3820 captured from another X6200. Tested on that revision 1 board:
+ * 5 W into a dummy load at SWR 1.0 on 40 m and 20 m, and full power into a
+ * matched antenna. Later revisions stay receive-only until checked. */
+#define PA_BIAS_MAX_HW_REV   1u
+
 static bool     s_initialized;
 static bool     s_enabled;
 static uint8_t  s_hw_rev;
@@ -87,7 +96,7 @@ int Drv_PaBias_Init(uint8_t hw_rev, uint16_t bias_drive, uint16_t bias_final) {
     s_final_applied = final_value();
     s_drive_off     = false;
     s_final_off     = false;
-    s_enabled       = (hw_rev == 0u);
+    s_enabled       = (hw_rev <= PA_BIAS_MAX_HW_REV);
 
     if (!s_enabled) {
         LOG_WARN("PA bias disabled: hw rev %u, DAC writes prohibited",
