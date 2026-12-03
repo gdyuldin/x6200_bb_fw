@@ -13,10 +13,12 @@
  *   - a host update rewrites both channels immediately;
  *   - dw_sple_atue_trx bits 21/22 force the matching channel to 0 (OFF).
  *
- * Revision policy for this firmware: bias voltage may only be set when the
- * board revision is 0. On every other revision the driver refuses all DAC
- * writes and logs the refusal; the calibration RAM copy is still owned by the
- * caller and may be updated, but the DAC stays untouched.
+ * Revision policy for this firmware: the bias DACs are driven on board
+ * revisions 0 and 1, whose calibration fields share the same scale. On any
+ * other revision the driver refuses all DAC writes and logs the refusal, so
+ * the PA stays unbiased and the radio is receive-only until that revision is
+ * verified. The calibration RAM copy is still owned by the caller and may be
+ * updated, but the DAC stays untouched.
  *
  * The driver never reads the ADC and does not implement ALC: bias_drive is
  * open-loop here. bias_final is never touched by ALC either.

@@ -141,6 +141,12 @@ calibration. On top of that, an open-loop temperature compensation lowers the
 bias as the PA heats up, on both channels. This is a thermal correction, not part
 of the ALC, and it never raises the bias above the calibrated value.
 
+The bias DACs are driven only on board revisions whose calibration is known to
+this firmware (revisions 0 and 1). On any other revision the firmware leaves the
+PA unbiased, which makes the radio receive-only until that revision is verified.
+The detected revision is reported to the host as `1.0.<rev>` in the base-info
+response.
+
 ## Tune carriers
 
 For the automatic antenna tuner and for SWR scanning, the transmit branch can

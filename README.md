@@ -91,6 +91,9 @@ ultimatic), RIT/XIT, ATU, PA bias, split, voice recorder, SWR scan and charger
 
 Pre-built firmware binaries are published on the GitHub [Releases](https://github.com/gdyuldin/x6200_bb_fw/releases) page.
 
+PA bias, and therefore transmit, is enabled on board revisions 0 and 1; on later
+revisions the firmware is receive-only by default.
+
 ## Building
 
 Requires the `arm-none-eabi` toolchain, CMake and Ninja:

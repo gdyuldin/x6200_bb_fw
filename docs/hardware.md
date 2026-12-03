@@ -98,6 +98,7 @@ protection.
 
 The firmware also uses a set of discrete board signals: the power button, the
 external microphone PTT and detection, the CW host key input, status LEDs, the
-transmit/receive relay and RX-ADC routing, the PA bias enable, and the ACC TRX
+transmit/receive relay and RX-ADC routing, the PA bias enable (driven on the
+board revisions the firmware supports; see the TX path), and the ACC TRX
 line for an external amplifier. All of these are abstracted by the platform layer
 so the application code never touches board pins directly.
