@@ -1,8 +1,8 @@
 #pragma once
 
 /* Reported over the host protocol base-info (App/app_hostlink). */
-#define BOARD_FW_VERSION "1.1.0"
-#define BOARD_FW_DATE    "Nov 30 2026, by R2RFE"
+#define BOARD_FW_VERSION "1.1.1"
+#define BOARD_FW_DATE    "Dec 3 2026, by R2RFE"
 
 /* RF ADC/DAC sampling clock: the clock generator OUT1 rate that feeds the FPGA
  * NCO and the I2S_CKIN. The FPGA tuning words, the Nyquist-zone/band selection
