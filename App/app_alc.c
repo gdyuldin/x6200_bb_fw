@@ -424,9 +424,12 @@ static void alc_k_ref_track(float k_inst) {
     }
 }
 
-/* Slow feed-forward gain target: sqrt(MAX/K) with K the avg estimate bounded
- * ±APP_ALC_K_DRIFT_RATIO (3 dB) around the band's ramp estimate, clamped to
- * [APP_ALC_G_SLOW_MIN, 1]. */
+/* Slow feed-forward gain target: sqrt(MAX/K) with K the avg estimate, clamped to
+ * [APP_ALC_G_SLOW_MIN, 1]. Until the avg-window estimate is trusted (k_valid) the
+ * estimate is bounded ±APP_ALC_K_DRIFT_RATIO (3 dB) around the band's ramp
+ * anchor, which keeps the cold-start / open-loop working point sane. Once the
+ * measured transfer is trusted it is used directly, so a biased ramp anchor
+ * cannot keep over-attenuating a converged steady-carrier mode (CW/AM/NFM). */
 static float alc_g_slow_target(float k_mod) {
     uint8_t band   = s_band_state.band_index;
     float   k_used = s_k.k_est;
@@ -435,7 +438,7 @@ static float alc_g_slow_target(float k_mod) {
     if (k_mod <= 0.0f || !(k_used > 0.0f)) {
         return 1.0f;
     }
-    if (band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
+    if (!s_k.k_valid && band < APP_ALC_BAND_COUNT && s_band_k[band].k_ramp_valid &&
         s_band_k[band].k_ramp > 0.0f) {
         float k_lo = s_band_k[band].k_ramp / APP_ALC_K_DRIFT_RATIO;
         float k_hi = s_band_k[band].k_ramp * APP_ALC_K_DRIFT_RATIO;

@@ -121,7 +121,10 @@ attenuate, never boost, and they never stack on top of each other:
 - **Slow trim** — corrects the residual transfer error toward the measured
   average output. It is independent of the setpoint and the input level.
 - **Ramp anchor** — the RX→TX soft-start ramp doubles as a transfer measurement;
-  the resulting per-band estimate bounds the slow trim.
+  the resulting per-band estimate bounds the slow trim while it is still
+  open-loop. Once the slow trim's own averaged measurement is trusted, the
+  measured transfer is used directly, so a biased ramp anchor cannot keep a
+  converged steady-carrier mode (CW/AM/NFM) stuck below the setpoint.
 - **Fast peak limiter** — limits a single block whose peak exceeds the setpoint
   by a fixed margin.
 - **Fast clamp** — an absolute ceiling on the applied gain, as a hard protection.
