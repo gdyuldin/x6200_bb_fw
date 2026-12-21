@@ -20,9 +20,24 @@
 #define SDR_CESSB_DELAY     ((SDR_CESSB_FILTER_NUM_TAPS - 1u) / 2u)
 #define SDR_CESSB_BLOCK_SIZE (DRV_CODEC_BLOCK_FRAMES / 4u)
 
-/* Correction threshold above the modulator unity amplitude; higher levels push
- * more of the envelope into the correction path. */
-#define SDR_CESSB_CLIP_DB   1.0f
+/* Clip thresholds of the correction passes, in dB relative to the modulator
+ * unity amplitude.
+ *
+ * The correction is low-pass filtered, so each pass leaves an overshoot above
+ * its threshold that grows with the overdrive.  Everything above the ALC
+ * feed-forward ceiling (APP_ALC_FAST_LIMIT_PERCENT = 120 % of the setpoint
+ * power, +0.79 dB in amplitude) is then limited again by the ALC, at 48 kHz
+ * and after the last TX filter: its gain steps are not band-limited and land in
+ * the adjacent channels.  The thresholds are therefore chosen so that the
+ * output peak, overshoot included, stays under +0.79 dB for speech driven up
+ * to 6 dB above the first threshold, with 0.3 dB or more to spare at the
+ * levels a full-scale line input reaches.  The second pass clips what the
+ * first one left; a single pass needs a threshold near -2.4 dB for the same
+ * peak, which costs steady signals 2 dB of output.  Steady tones overshoot
+ * less than speech and settle 0.5 to 1.5 dB under the ALC ceiling.
+ * Checked by tests/test_tx_splatter.py. */
+#define SDR_CESSB_PASSES    2u
+static const float k_cessb_clip_db[SDR_CESSB_PASSES] = { -1.0f, -0.5f };
 
 #define SDR_CESSB_DEFAULT_LEVEL_DB 2.0f
 #define SDR_CESSB_MIN_LEVEL_DB     0.0f
@@ -34,12 +49,22 @@ _Static_assert(SDR_CESSB_DELAY * 2u + 1u == SDR_CESSB_NUM_TAPS,
 _Static_assert(DRV_CODEC_BLOCK_FRAMES % 4u == 0u,
                "12 kHz block must divide the codec block");
 
+/* One clip-and-filter pass: the delay line that carries the signal the
+ * filtered correction is added to, and the correction FIR pair. */
 typedef struct {
     arm_fir_instance_f32 fir_i;
     arm_fir_instance_f32 fir_q;
-    const float32_t     *coeffs_req;
     float                state_i[SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u];
     float                state_q[SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u];
+    float                dly_i[SDR_CESSB_DELAY];
+    float                dly_q[SDR_CESSB_DELAY];
+    uint32_t             dly_n;
+    float                clipping_th;
+} SdrCessbPass;
+
+typedef struct {
+    SdrCessbPass         pass[SDR_CESSB_PASSES];
+    const float32_t     *coeffs_req;
     volatile bool        band_pending;
     volatile bool        bypass_req;
     bool                 bypass;
@@ -50,11 +75,7 @@ typedef struct {
     volatile bool        reset_pending; /* task sets, block boundary applies */
     SdrModulation        tx_mode;
     Sdr_Nco              nco;
-    float                dly_i[SDR_CESSB_DELAY];
-    float                dly_q[SDR_CESSB_DELAY];
-    uint32_t             dly_n;
     float                power_up;
-    float                clipping_th;
     bool                 on;
     bool                 params_pending;
     bool                 on_req;
@@ -113,14 +134,18 @@ static void cessb_reset(void)
 {
     SdrCessb *c = &s_cessb;
 
-    c->dly_n = 0u;
     Sdr_Nco_Init(&c->nco);
-    arm_fill_f32(0.0f, c->dly_i, SDR_CESSB_DELAY);
-    arm_fill_f32(0.0f, c->dly_q, SDR_CESSB_DELAY);
-    arm_fill_f32(0.0f, c->state_i,
-                 SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u);
-    arm_fill_f32(0.0f, c->state_q,
-                 SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u);
+    for (uint32_t n = 0; n < SDR_CESSB_PASSES; ++n) {
+        SdrCessbPass *p = &c->pass[n];
+
+        p->dly_n = 0u;
+        arm_fill_f32(0.0f, p->dly_i, SDR_CESSB_DELAY);
+        arm_fill_f32(0.0f, p->dly_q, SDR_CESSB_DELAY);
+        arm_fill_f32(0.0f, p->state_i,
+                     SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u);
+        arm_fill_f32(0.0f, p->state_q,
+                     SDR_CESSB_NUM_TAPS + SDR_CESSB_BLOCK_SIZE - 1u);
+    }
 }
 
 /* Runs in the main loop; the latch is consumed at the next block boundary. */
@@ -136,6 +161,22 @@ static void on_tx_cfg(const SdrTxCfg *cfg, void *user)
     key = Bsp_Irq_SaveLow();
     c->tx_mode       = cfg->tx_mode;
     c->reset_pending = true;
+    Bsp_Irq_RestoreLow(key);
+}
+
+/* Runs in the main loop.  The passes hold 2 * SDR_CESSB_DELAY samples
+ * (10.7 ms) of the last transmission at full amplitude; drop them when TX
+ * ends so they cannot leave at the next key-down. */
+static void on_rx_tx(const AppEventRxTxEvent *evt, void *user)
+{
+    uint32_t key;
+
+    (void)user;
+    if (evt->mode == APP_RADIO_MODE_TX) {
+        return;
+    }
+    key = Bsp_Irq_SaveLow();
+    s_cessb.reset_pending = true;
     Bsp_Irq_RestoreLow(key);
 }
 
@@ -157,7 +198,6 @@ void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz)
     c->params_pending = false;
     c->level_req      = SDR_CESSB_DEFAULT_LEVEL_DB;
     c->power_up       = Sdr_Db2Lin(SDR_CESSB_DEFAULT_LEVEL_DB);
-    c->clipping_th    = Sdr_Db2Lin(SDR_CESSB_CLIP_DB);
     Sdr_Nco_Init(&c->nco);
 
     if (!cessb_band_shift(low_hz, high_hz, &shift_hz)) {
@@ -181,14 +221,22 @@ void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz)
     c->band_cos_req = c->band_cos;
     c->band_sin_req = c->band_sin;
 
-    arm_fir_init_f32(&c->fir_i, SDR_CESSB_NUM_TAPS, c->coeffs_req,
-                     c->state_i, SDR_CESSB_BLOCK_SIZE);
-    arm_fir_init_f32(&c->fir_q, SDR_CESSB_NUM_TAPS, c->coeffs_req,
-                     c->state_q, SDR_CESSB_BLOCK_SIZE);
+    for (uint32_t n = 0; n < SDR_CESSB_PASSES; ++n) {
+        SdrCessbPass *p = &c->pass[n];
+
+        p->clipping_th = Sdr_Db2Lin(k_cessb_clip_db[n]);
+        arm_fir_init_f32(&p->fir_i, SDR_CESSB_NUM_TAPS, c->coeffs_req,
+                         p->state_i, SDR_CESSB_BLOCK_SIZE);
+        arm_fir_init_f32(&p->fir_q, SDR_CESSB_NUM_TAPS, c->coeffs_req,
+                         p->state_q, SDR_CESSB_BLOCK_SIZE);
+    }
     cessb_reset();
 
     if (App_Event_SubscribeTxCfg(on_tx_cfg, 0)) {
         LOG_ERROR("subscribe tx cfg failed");
+    }
+    if (App_Event_SubscribeRxTx(on_rx_tx, 0)) {
+        LOG_ERROR("subscribe rx/tx failed");
     }
 
     LOG_INFO("init %u..%u Hz, level %.1f dB, row %u/%u, %u taps%s",
@@ -277,11 +325,47 @@ static void cessb_apply_pending(void)
     if (c->band_pending) {
         c->band_pending = false;
         c->bypass       = c->bypass_req;
-        c->fir_i.pCoeffs = c->coeffs_req;
-        c->fir_q.pCoeffs = c->coeffs_req;
+        for (uint32_t n = 0; n < SDR_CESSB_PASSES; ++n) {
+            c->pass[n].fir_i.pCoeffs = c->coeffs_req;
+            c->pass[n].fir_q.pCoeffs = c->coeffs_req;
+        }
         c->band_cos     = c->band_cos_req;
         c->band_sin     = c->band_sin_req;
         cessb_reset();
+    }
+}
+
+/* One pass on the shifted, scaled signal in b->out_i/out_q, in place: clip the
+ * magnitude, low-pass the clipping error and add it to the delayed signal. */
+static void cessb_pass(SdrCessbPass *p, SdrCessbBlock *b, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        float wi = b->out_i[k];
+        float wq = b->out_q[k];
+        float mag;
+        float scale;
+
+        /* Delay line carries the signal the correction is added to. */
+        b->out_i[k] = p->dly_i[p->dly_n];
+        b->out_q[k] = p->dly_q[p->dly_n];
+        p->dly_i[p->dly_n] = wi;
+        p->dly_q[p->dly_n] = wq;
+        if (++p->dly_n >= SDR_CESSB_DELAY) {
+            p->dly_n = 0u;
+        }
+
+        mag   = sqrtf(wi * wi + wq * wq);
+        scale = (mag > p->clipping_th) ? p->clipping_th / mag : 1.0f;
+        b->corr_i[k] = wi * scale - wi;
+        b->corr_q[k] = wq * scale - wq;
+    }
+
+    arm_fir_f32(&p->fir_i, b->corr_i, b->fir_i, n);
+    arm_fir_f32(&p->fir_q, b->corr_q, b->fir_q, n);
+
+    for (uint32_t k = 0; k < n; ++k) {
+        b->out_i[k] += b->fir_i[k];
+        b->out_q[k] += b->fir_q[k];
     }
 }
 
@@ -295,37 +379,22 @@ static void cessb_process_block(float *i, float *q, uint32_t n)
         float im = c->nco.imag;
         float zi = i[k];
         float zq = q[k];
-        float wi = (zi * re - zq * im) * c->power_up;
-        float wq = (zi * im + zq * re) * c->power_up;
-        float mag;
-        float scale;
 
         b->cos_buf[k] = re;
         b->sin_buf[k] = im;
-
-        /* Delay line carries the scaled signal the correction is added to. */
-        b->out_i[k] = c->dly_i[c->dly_n];
-        b->out_q[k] = c->dly_q[c->dly_n];
-        c->dly_i[c->dly_n] = wi;
-        c->dly_q[c->dly_n] = wq;
-        if (++c->dly_n >= SDR_CESSB_DELAY) {
-            c->dly_n = 0u;
-        }
-
-        mag   = sqrtf(wi * wi + wq * wq);
-        scale = (mag > c->clipping_th) ? c->clipping_th / mag : 1.0f;
-        b->corr_i[k] = wi * scale - wi;
-        b->corr_q[k] = wq * scale - wq;
+        b->out_i[k]   = (zi * re - zq * im) * c->power_up;
+        b->out_q[k]   = (zi * im + zq * re) * c->power_up;
 
         Sdr_Nco_Step(&c->nco);
     }
 
-    arm_fir_f32(&c->fir_i, b->corr_i, b->fir_i, n);
-    arm_fir_f32(&c->fir_q, b->corr_q, b->fir_q, n);
+    for (uint32_t pass = 0; pass < SDR_CESSB_PASSES; ++pass) {
+        cessb_pass(&c->pass[pass], b, n);
+    }
 
     for (uint32_t k = 0; k < n; ++k) {
-        float oi = b->out_i[k] + b->fir_i[k];
-        float oq = b->out_q[k] + b->fir_q[k];
+        float oi = b->out_i[k];
+        float oq = b->out_q[k];
         float re = b->cos_buf[k];
         float im = b->sin_buf[k];
 

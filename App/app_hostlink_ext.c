@@ -282,6 +282,9 @@ static void hostlink_ext_task(void) {
 }
 
 int App_HostLinkExt_Init(void) {
+    /* Both at the "not sent" sentinel: a host that writes one word must not
+     * apply the zeros of the words it never wrote (BSS) to the others. */
+    memset(s_cmd_words_rx, 0xFF, sizeof(s_cmd_words_rx));
     memset(s_cmd_words_shadow, 0xFF, sizeof(s_cmd_words_shadow));
     s_magic_dirty     = false;
     s_cmd_words_dirty = false;

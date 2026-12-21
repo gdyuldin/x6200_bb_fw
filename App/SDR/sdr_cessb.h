@@ -15,12 +15,16 @@
  * The IQ band is shifted to DC, scaled, delayed, magnitude-clipped, and the
  * clipping error is low-pass filtered and added back to the delayed signal
  * before shifting back.  This raises the average PEP for the same peak
- * envelope.
+ * envelope.  Two such passes run in series: the second clips the overshoot
+ * the first one leaves, so that the output peak stays under the ALC
+ * feed-forward ceiling and the ALC does not have to limit it again.  Each
+ * pass delays the signal by 64 samples (5.3 ms).
  *
  * The correction filter comes from a generated table indexed by passband
  * width; the shift follows the passband center.  A width below the table
  * range disables the correction, a width above it uses the narrowest row, and
- * the filter/shift state is reset when the TX mode or the passband changes.
+ * the filter/shift state is reset when the TX mode or the passband changes
+ * and when a transmission ends.
  *
  * Only the SSB modulators feed this module; it runs at the 12 kHz modulator
  * rate inside the TX audio/ISR path.  Sdr_Cessb_Process is called from that
