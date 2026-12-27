@@ -3,4 +3,5 @@ test_hm_key
 test_pca9535
 test_cobs
 test_compressor
+test_hostlink_ext
 tx_chain_harness
