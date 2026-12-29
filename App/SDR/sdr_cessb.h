@@ -19,6 +19,10 @@
  * controller on the stage-1 output, adds its filtered correction through the
  * next filter row, and the result is shifted back.
  *
+ * A sustained-peak limiter in front of stage 1 takes the drive below the level
+ * setting, and below unity if needed, while a signal stays loud (continuous
+ * noise, a steady tone).  Speech peaks pass at the full setting.
+ *
  * The correction filter rows come from a generated table indexed by passband
  * width; the shift follows the passband center.  A width below the table range
  * disables the correction, a width above it uses the narrowest row, and the
@@ -33,8 +37,9 @@
 
 void Sdr_Cessb_Init(uint32_t low_hz, uint32_t high_hz);
 
-/* Enable flag and level in dB (clamped to 0..6 dB).  Task context; applied at
- * the next processed block boundary. */
+/* Enable flag and level in dB (clamped to 0..6 dB).  The level is the highest
+ * drive; the sustained-peak limiter can use less.  Task context; applied at the
+ * next processed block boundary. */
 void Sdr_Cessb_SetParams(bool on, float level_db);
 
 /* Select the FIR row and band shift for the TX passband.  Task context; the

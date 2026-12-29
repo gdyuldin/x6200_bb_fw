@@ -27,6 +27,29 @@
 #define SDR_CESSB_MIN_LEVEL_DB     0.0f
 #define SDR_CESSB_MAX_LEVEL_DB     6.0f
 
+/* Sustained-peak limiter in front of stage 1.  The correction filters pass the
+ * clipping products that fall inside the passband, so a signal that keeps
+ * stage 1 clipping fills the gaps in its own spectrum.  The limiter tracks the
+ * peak across syllables and caps the drive so that a sustained peak stays at
+ * SDR_CESSB_DRIVE_LIMIT.  Shorter peaks still reach the clipper.
+ *
+ * Speech and noise both peak at full scale, so the peak alone cannot tell them
+ * apart.  The RMS of a 40 ms window can: at line-in level noise stays above
+ * 0.40, while speech does so for 400 ms at most.  So once per transmission,
+ * after eight loud windows in a row (320 ms), the tracker rises in 15 ms
+ * instead of 0.75 s.  Speech gets there only at the end of a long syllable.
+ *
+ * Limits from 0.92 to 0.97 pass tests/test_tx_splatter.py and
+ * tests/test_cessb_notch.py.  At 0.90 noise loses too much of its crest
+ * reduction, at 0.98 too much is left in the notch. */
+#define SDR_CESSB_DRIVE_LIMIT      0.95f
+#define SDR_CESSB_PEAK_SAMPLES     (SDR_CESSB_RATE_HZ * 40u / 1000u)
+#define SDR_CESSB_LOUD_WINDOWS     8u
+#define SDR_CESSB_LOUD_RMS         0.40f
+#define SDR_CESSB_RISE_ALPHA       (1.0f / (SDR_CESSB_RATE_HZ * 0.75f))
+#define SDR_CESSB_FALL_ALPHA       (1.0f / (SDR_CESSB_RATE_HZ * 0.1f))
+#define SDR_CESSB_CATCH_ALPHA      (1.0f / (SDR_CESSB_RATE_HZ * 0.015f))
+
 _Static_assert((SDR_CESSB_NUM_TAPS & 1u) == 1u, "taps must be odd");
 _Static_assert(SDR_CESSB_DELAY * 2u + 1u == SDR_CESSB_NUM_TAPS,
                "delay must match the FIR group delay");
@@ -64,6 +87,14 @@ typedef struct {
     float                s1_prev_q;
     float                env_prev2;
     float                env_prev1;
+    float                peak_sq;        /* sustained-peak limiter */
+    float                sum_sq;
+    uint32_t             peak_count;
+    uint32_t             loud_windows;
+    float                last_peak;
+    float                sustained_peak;
+    bool                 catching;
+    bool                 caught;
     float                power_up;
     bool                 on;
     bool                 params_pending;
@@ -143,6 +174,14 @@ static void cessb_reset(void)
     c->s1_prev_q = 0.0f;
     c->env_prev2 = 0.0f;
     c->env_prev1 = 0.0f;
+    c->peak_sq        = 0.0f;
+    c->sum_sq         = 0.0f;
+    c->peak_count     = 0u;
+    c->loud_windows   = 0u;
+    c->last_peak      = 0.0f;
+    c->sustained_peak = 0.0f;
+    c->catching       = false;
+    c->caught         = false;
 }
 
 /* Runs in the main loop; the latch is consumed at the next block boundary. */
@@ -336,6 +375,50 @@ static void cessb_apply_pending(void)
     }
 }
 
+/* Drive for one modulator sample: the level setting, or less while the
+ * sustained peak would exceed SDR_CESSB_DRIVE_LIMIT.  It moves per sample: a
+ * step here would not be band-limited by the correction filters. */
+static float cessb_drive(float i, float q)
+{
+    SdrCessb *c     = &s_cessb;
+    float     power = i * i + q * q;
+    float     alpha = SDR_CESSB_FALL_ALPHA;
+
+    if (power > c->peak_sq) {
+        c->peak_sq = power;
+    }
+    c->sum_sq += power;
+    if (++c->peak_count == SDR_CESSB_PEAK_SAMPLES) {
+        float rms = sqrtf(c->sum_sq / (float)SDR_CESSB_PEAK_SAMPLES);
+
+        c->last_peak  = sqrtf(c->peak_sq);
+        c->peak_sq    = 0.0f;
+        c->sum_sq     = 0.0f;
+        c->peak_count = 0u;
+        if (!c->caught) {
+            c->loud_windows = (rms >= SDR_CESSB_LOUD_RMS) ? c->loud_windows + 1u
+                                                          : 0u;
+            if (c->loud_windows >= SDR_CESSB_LOUD_WINDOWS) {
+                c->caught   = true;
+                c->catching = true;
+            }
+        }
+    }
+
+    if (c->catching && c->sustained_peak >= c->last_peak * 0.98f) {
+        c->catching = false;
+    }
+    if (c->last_peak > c->sustained_peak) {
+        alpha = c->catching ? SDR_CESSB_CATCH_ALPHA : SDR_CESSB_RISE_ALPHA;
+    }
+    c->sustained_peak += alpha * (c->last_peak - c->sustained_peak);
+
+    if (c->sustained_peak * c->power_up > SDR_CESSB_DRIVE_LIMIT) {
+        return SDR_CESSB_DRIVE_LIMIT / c->sustained_peak;
+    }
+    return c->power_up;
+}
+
 static void cessb_stage1_block(float *i, float *q, uint32_t n)
 {
     SdrCessb      *c = &s_cessb;
@@ -363,6 +446,12 @@ static void cessb_stage1_block(float *i, float *q, uint32_t n)
 
     arm_fir_f32(&c->fir1_i, b->corr_i, b->fir_i, n);
     arm_fir_f32(&c->fir1_q, b->corr_q, b->fir_q, n);
+#ifdef SDR_CESSB_HOST_NO_CORRECTION
+    /* Set only by tests/Makefile (tx_chain_harness_nocorr), never by the
+     * firmware build: same drive and delay, without the correction. */
+    arm_fill_f32(0.0f, b->fir_i, n);
+    arm_fill_f32(0.0f, b->fir_q, n);
+#endif
 
     for (uint32_t k = 0; k < n; ++k) {
         b->out_i[k] += b->fir_i[k];
@@ -412,6 +501,11 @@ static void cessb_stage2_block(float *i, float *q, uint32_t n)
 
     arm_fir_f32(&c->fir2_i, b->corr_i, b->fir_i, n);
     arm_fir_f32(&c->fir2_q, b->corr_q, b->fir_q, n);
+#ifdef SDR_CESSB_HOST_NO_CORRECTION
+    /* Host test only, as in stage 1. */
+    arm_fill_f32(0.0f, b->fir_i, n);
+    arm_fill_f32(0.0f, b->fir_q, n);
+#endif
 
     for (uint32_t k = 0; k < n; ++k) {
         i[k] = b->out_i[k] + b->fir_i[k];
@@ -445,9 +539,10 @@ void Sdr_Cessb_Process(Sdr_IQ_Data *iq, bool lower)
         float im = c->nco.imag;
         float zi = iq->i[n];
         float zq = iq->q[n];
+        float drive = cessb_drive(zi, zq);
 
-        iq->i[n] = (zi * re - zq * im) * c->power_up;
-        iq->q[n] = (zi * im + zq * re) * c->power_up;
+        iq->i[n] = (zi * re - zq * im) * drive;
+        iq->q[n] = (zi * im + zq * re) * drive;
         Sdr_Nco_Step(&c->nco);
     }
 

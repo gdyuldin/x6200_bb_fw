@@ -4,3 +4,4 @@ test_pca9535
 test_cobs
 test_compressor
 tx_chain_harness
+tx_chain_harness_nocorr

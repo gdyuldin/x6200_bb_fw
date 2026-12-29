@@ -78,8 +78,15 @@ test_compressor: $(COMP_SRCS)
 tx_chain_harness: $(TX_DEPS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
 
-run-tx: tx_chain_harness
+# The same chain with the CESSB correction left out, for test_cessb_notch.py.
+# Host test only: the firmware build never sets this switch.
+tx_chain_harness_nocorr: $(TX_DEPS)
+	$(CC) $(CFLAGS) -Wno-ignored-qualifiers $(TX_DEFS) -DSDR_CESSB_HOST_NO_CORRECTION \
+	    $(TX_INCLUDES) -o $@ $(TX_SRCS) -lm
+
+run-tx: tx_chain_harness tx_chain_harness_nocorr
 	$(PYTHON) test_tx_splatter.py ./tx_chain_harness
+	$(PYTHON) test_cessb_notch.py ./tx_chain_harness ./tx_chain_harness_nocorr
 
 run: $(BINS)
 	./test_nvram
@@ -90,4 +97,4 @@ run: $(BINS)
 	./test_tx_latch
 
 clean:
-	rm -f $(BINS) tx_chain_harness
+	rm -f $(BINS) tx_chain_harness tx_chain_harness_nocorr
