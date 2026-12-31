@@ -91,6 +91,7 @@ static const DrvFpgaRawWindow *s_raw_iq;
 static volatile uint32_t s_iq_w;
 static uint32_t          s_raw_r_total;
 static uint32_t          s_raw_gen_seen;
+static bool              s_raw_ready;
 /* TX mode: the raw ring is not read; the DMA-side AppendTx fills s_iq_buf with
  * the generated TX signal instead. Set/cleared under Bsp_Irq_SaveAudio. */
 static volatile bool     s_tx_mode;
@@ -540,6 +541,9 @@ void Sdr_Spectrum_Process(void) {
          * fresh accumulation at the first valid sample and drop the zoom IIR
          * state that was gathered at the previous rate. The previous published
          * frame is held until a full window of new data has accumulated. */
+        if (epoch.generation != s_raw_gen_seen) {
+            s_raw_ready = false;
+        }
         s_resync_pending = false;
         s_raw_gen_seen   = epoch.generation;
         s_active_fftdec  = epoch.fftdec;
@@ -556,7 +560,7 @@ void Sdr_Spectrum_Process(void) {
 
     /* valid_from may be ahead of the write position while the RX filter
      * settles; wait until the first valid sample exists. */
-    if ((int32_t)(epoch.write_pos - epoch.valid_from) < 0) {
+    if (!Drv_Fpga_RawEpochReady(&epoch, &s_raw_ready)) {
         return;
     }
 
@@ -845,6 +849,7 @@ void Sdr_Spectrum_Init(void) {
     s_burst.generation = 0u;
     s_raw_r_total      = epoch.valid_from;
     s_raw_gen_seen     = epoch.generation;
+    s_raw_ready        = false;
     s_active_fftdec    = epoch.fftdec;
     s_pending_fftdec   = epoch.fftdec;
     s_tx_mode          = false;

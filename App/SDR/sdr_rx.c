@@ -128,6 +128,7 @@ static const DrvFpgaRawWindow *iq_data;
 
 static uint32_t s_iq_rd_total;
 static uint32_t s_raw_gen_seen;
+static bool     s_raw_ready;
 static bool     s_fade_pending;
 static float    s_iq_i[DRV_CODEC_BLOCK_FRAMES * 8] __attribute__((aligned(32)));
 static float    s_iq_q[DRV_CODEC_BLOCK_FRAMES * 8] __attribute__((aligned(32)));
@@ -395,6 +396,7 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
         }
 
         s_raw_gen_seen = epoch.generation;
+        s_raw_ready    = false;
         s_iq_rd_total  = epoch.valid_from;
         s_fade_pending = true;
     }
@@ -404,7 +406,7 @@ static bool radio_read_iq(Sdr_IQ_Data *out) {
 
     /* valid_from may be ahead of the write position while the RX filter
      * settles; return and retry on a later call. */
-    if ((int32_t)(epoch.write_pos - epoch.valid_from) < 0) {
+    if (!Drv_Fpga_RawEpochReady(&epoch, &s_raw_ready)) {
         return false;
     }
 
@@ -462,6 +464,7 @@ void Sdr_Rx_Init(void) {
     iq_data = Drv_Fpga_GetRawWindow();
     Drv_Fpga_GetRawEpoch(&epoch);
     s_raw_gen_seen = epoch.generation;
+    s_raw_ready    = false;
     s_iq_rd_total  = epoch.valid_from;
     s_fade_pending = false;
 

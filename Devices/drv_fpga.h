@@ -129,12 +129,15 @@ typedef struct {
 
 /*
  * One consistent snapshot of the raw ring epoch, taken under the interrupt
- * mask. generation/write_pos/valid_from are monotonic sample positions; the
- * ring index is (pos & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1)). Samples below
- * valid_from are the transition after the last branch or rate commit and must
- * not be consumed. Positions may be ahead of write_pos: test "settling" with
- * (int32_t)(write_pos - valid_from) < 0. samples_per_tick and fftdec describe
- * the rate the epoch's samples were written with.
+ * mask. generation is the epoch counter; write_pos and valid_from are monotonic
+ * sample positions whose ring index is (pos & (DRV_FPGA_RAW_WINDOW_SAMPLES - 1)).
+ * Samples before valid_from are the transition after the last branch or rate
+ * commit and must not be consumed. valid_from starts ahead of write_pos and
+ * stays fixed for the rest of the epoch: gate settling with
+ * Drv_Fpga_RawEpochReady() and a per-consumer latch cleared on each generation
+ * change, because (int32_t)(write_pos - valid_from) turns negative again once
+ * the epoch passes 2^31 samples. samples_per_tick and fftdec describe the rate
+ * the epoch's samples were written with.
  */
 typedef struct {
     uint32_t generation;       /* epoch counter; changed means a new epoch */
@@ -143,6 +146,25 @@ typedef struct {
     uint32_t samples_per_tick; /* M of this epoch */
     uint8_t  fftdec;           /* fftdec of this epoch */
 } DrvFpgaRawEpoch;
+
+/*
+ * True once the current epoch has reached valid_from. Callers pass a per-epoch
+ * latch (*ready), initialised to false and cleared whenever epoch->generation
+ * changes. The signed difference is only tested until it becomes non-negative
+ * once; after that *ready stays true for the rest of the epoch, including past
+ * 2^31 samples and across uint32 wraparound.
+ */
+static inline bool Drv_Fpga_RawEpochReady(const DrvFpgaRawEpoch *epoch,
+                                          bool *ready) {
+    if (*ready) {
+        return true;
+    }
+    if ((int32_t)(epoch->write_pos - epoch->valid_from) < 0) {
+        return false;
+    }
+    *ready = true;
+    return true;
+}
 
 /*
  * Per-unit FPGA calibration bytes, copied from the EEPROM calib region at init.

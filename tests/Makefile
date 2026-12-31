@@ -32,6 +32,8 @@ BINS += test_radio_state
 CODEC_SRCS   = test_codec.c ../Devices/drv_codec.c
 BINS += test_codec
 BINS += test_cw_decoder
+RX_EPOCH_SRCS = test_rx_epoch.c
+BINS += test_rx_epoch
 LIMITER_SRCS = test_limiter.c ../App/SDR/sdr_limiter.c
 LIMITER_HARNESS_SRCS = limiter_harness.c ../App/SDR/sdr_limiter.c
 CW_DEC_SRCS = test_cw_decoder.c ../App/SDR/sdr_cw_decoder.c \
@@ -91,6 +93,9 @@ test_cobs: $(COBS_SRCS)
 test_tx_latch: $(TX_LATCH_SRCS)
 	$(CC) $(CFLAGS) -I../App -o $@ $(TX_LATCH_SRCS)
 
+test_rx_epoch: $(RX_EPOCH_SRCS) ../Devices/drv_fpga.h
+	$(CC) $(CFLAGS) $(INCLUDES) -o $@ $(RX_EPOCH_SRCS)
+
 test_radio_state: $(STATE_SRCS)
 	$(CC) $(CFLAGS) -Wno-ignored-qualifiers -D_DEFAULT_SOURCE -D__GNUC_PYTHON__ -DBSP_LOG_MAX_LEVEL=0 \
 	    -Istubs_comp -I../App -I../App/SDR $(INCLUDES) -I$(CMSIS)/Include -I$(CMSIS)/PrivateInclude \
@@ -143,6 +148,7 @@ run: $(BINS)
 	./test_cw_decoder
 	./test_limiter
 	./test_tx_latch
+	./test_rx_epoch
 
 clean:
 	rm -f $(BINS) tx_chain_harness limiter_harness
